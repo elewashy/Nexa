@@ -34,7 +34,7 @@ Android may ask you to allow installation from the app used to open the APK. Dow
 ### Requirements
 
 - JDK 17
-- Android SDK 37
+- Android SDK platform 37.2 (`platforms;android-37.2`)
 - Android Studio or the Android SDK command-line tools
 
 ```bash
