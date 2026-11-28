@@ -56,6 +56,17 @@ jobs:
       - name: Set up Android environment
         uses: ./.github/actions/setup-android-env
 
+      - name: Set up Node.js for scriptlet tests
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Run JavaScript tests
+        working-directory: app/src/test/js
+        run: |
+          npm ci
+          npm test
+
       - name: Validate changelog for app version
         run: bash scripts/changelog-version.sh validate
 
@@ -66,9 +77,8 @@ jobs:
     name: Minified Release Build
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Signing secrets are unavailable on fork PRs; skip the signed release
-    # build there (debug checks above still run).
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      ORG_GRADLE_PROJECT_allowUnsignedRelease: ${{ github.event_name == 'pull_request' }}
 
     steps:
       - name: Check out repository
@@ -80,6 +90,7 @@ jobs:
         uses: ./.github/actions/setup-android-env
 
       - name: Prepare signing config
+        if: github.event_name == 'push'
         uses: ./.github/actions/prepare-signing
         with:
           signing-key: ${{ secrets.SIGNING_KEY }}
