@@ -4,7 +4,7 @@
   "description": "Node tests for the bundled ad-blocking scriptlets and content script (assets/adblock).",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "scripts": {
     "test": "node --test --test-reporter=spec"
