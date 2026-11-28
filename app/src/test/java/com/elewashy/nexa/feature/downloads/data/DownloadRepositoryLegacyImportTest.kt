@@ -1,6 +1,7 @@
 package com.elewashy.nexa.feature.downloads.data
 
 import android.content.Context
+import android.os.Looper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.elewashy.nexa.core.data.persistence.NexaDatabase
@@ -16,6 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 
 /**
  * First-time legacy import (the one-shot upgrade path from v1.2.2 and older):
@@ -37,13 +39,17 @@ class DownloadRepositoryLegacyImportTest {
         return DownloadRepositoryImpl(context, scope, store) to store
     }
 
-    private fun awaitInit(store: DownloadStore, expectedRows: Int) {
-        val deadline = System.currentTimeMillis() + 5000
-        while (System.currentTimeMillis() < deadline) {
-            if (runBlocking { store.count() } == expectedRows) return
-            Thread.sleep(50)
+    private fun awaitRestoredDownloads(repository: DownloadRepository, expectedCount: Int) {
+        // The repository publishes its restored snapshot after it retires the legacy
+        // data. Room rows alone can already be visible while that cleanup is running.
+        val downloads = repository.downloads
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        repeat(500) {
+            mainLooper.idle()
+            if (downloads.value.size == expectedCount) return
+            Thread.sleep(10)
         }
-        assertEquals(expectedRows, runBlocking { store.count() })
+        assertEquals("restored download count", expectedCount, downloads.value.size)
     }
 
     @Test
@@ -94,10 +100,8 @@ class DownloadRepositoryLegacyImportTest {
         )
 
         val (repository, store) = newRepository(context)
-        repository.downloads
-
         // 2 valid active/paused + 100 capped completed = 102 rows.
-        awaitInit(store, expectedRows = 102)
+        awaitRestoredDownloads(repository, expectedCount = 102)
 
         val db = runBlocking { store.loadAll() }
         // Invalid record skipped, active statuses coerced to PAUSED.
@@ -137,9 +141,7 @@ class DownloadRepositoryLegacyImportTest {
             .commit()
 
         val (repository, store) = newRepository(context)
-        repository.downloads
-
-        awaitInit(store, expectedRows = 1)
+        awaitRestoredDownloads(repository, expectedCount = 1)
         val rows = runBlocking { store.loadAll() }
         assertEquals(5L, rows.single().id)
         assertEquals("old.bin", rows.single().fileName)
@@ -236,8 +238,7 @@ class DownloadRepositoryLegacyImportTest {
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val repository = DownloadRepositoryImpl(context, scope, store)
-        repository.downloads
-        awaitInit(store, expectedRows = 1)
+        awaitRestoredDownloads(repository, expectedCount = 1)
 
         // Structural flush of the never-resumed task (e.g. pause/status write).
         runBlocking { store.upsertNow(listOf(1L)) }
