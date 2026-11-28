@@ -30,7 +30,13 @@ object StorageAccess {
      *  - API 26–28: legacy WRITE_EXTERNAL_STORAGE runtime permission.
      */
     fun isGranted(context: Context): Boolean = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> Environment.isExternalStorageManager()
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> try {
+            Environment.isExternalStorageManager()
+        } catch (e: ArrayIndexOutOfBoundsException) {
+            // Android looks up the first external storage directory even when none is available.
+            Log.w(TAG, "Cannot check all-files access without an external storage volume", e)
+            false
+        }
         Build.VERSION.SDK_INT == Build.VERSION_CODES.Q ->
             hasWritePermission(context) || hasAllFilesAccessOnQ(context)
         else -> hasWritePermission(context)
