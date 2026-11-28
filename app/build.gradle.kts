@@ -35,7 +35,9 @@ val requestedReleaseBuild = gradle.startParameter.taskNames.any { taskName ->
         normalized.contains("packagerelease")
 }
 
-if (requestedReleaseBuild && !hasReleaseSigningConfig) {
+val allowUnsignedRelease = providers.gradleProperty("allowUnsignedRelease").orNull == "true"
+
+if (requestedReleaseBuild && !hasReleaseSigningConfig && !allowUnsignedRelease) {
     throw GradleException(
         "Release signing is not configured. Create an ignored keystore.properties file with " +
             "storeFile, storePassword, keyAlias, and keyPassword. In GitHub Actions configure " +
@@ -45,7 +47,9 @@ if (requestedReleaseBuild && !hasReleaseSigningConfig) {
 
 android {
     namespace = "com.elewashy.nexa"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.elewashy.nexa"
