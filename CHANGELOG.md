@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [1.4.3] - 2026-11-29
+
+### Added
+
+- Choose stable or pre-release updates in Settings. Pre-releases can update the main app or install alongside it with separate data.
+- Debug builds now install independently.
+
 ### Changed
 
 - **Browser:** Inline images saved or shared from the long-press menu now keep their original format and quality instead of being re-encoded as JPEG, so transparency is preserved.
@@ -15,10 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 - **Browser:** Saving, sharing, and previewing inline images no longer block the UI thread; large page images are downscaled for the preview.
 
-## [1.4.3] - Upcoming
-
-- Choose stable or pre-release updates in Settings. Pre-releases can update the main app or install alongside it with separate data.
-- Debug builds now install independently.
+- **Downloads:** Starting a transfer respects dismissed notifications for missing files and earlier failures. Pausing, resuming, or retrying updates the same notification, including when multiple downloads run concurrently.
+- **Browser:** Pull-to-refresh now respects gestures handled by the page.
 
 ## [1.4.2] - 2026-10-13
 
@@ -267,7 +272,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 - Initial release with browsing, ad blocking, safer link handling, large-file downloads, filter updates, and GitHub release updates.
 
-[Unreleased]: https://github.com/elewashy/Nexa/compare/v1.4.2...HEAD
+[Unreleased]: https://github.com/elewashy/Nexa/compare/v1.4.3...HEAD
+[1.4.3]: https://github.com/elewashy/Nexa/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/elewashy/Nexa/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/elewashy/Nexa/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/elewashy/Nexa/compare/v1.3.1...v1.4.0
