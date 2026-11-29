@@ -43,13 +43,17 @@ cd Nexa
 ./gradlew assembleDebug
 ```
 
-The APK is generated under `app/build/outputs/apk/debug/`.
+The APK is generated under `app/build/outputs/apk/stable/debug/`.
 
 Run the same primary checks used by CI:
 
 ```bash
-./gradlew lintDebug testDebugUnitTest
+./gradlew lintStableDebug testStableDebugUnitTest
 ```
+
+Use Settings → Updates to opt into pre-releases, choose the installation mode, and select an available version. The separate Nexa Preview app follows its own pre-release updates. Nexa Debug is installed through development tools.
+
+To publish, update `baseVersion` in `app/build.gradle.kts` and its changelog section. Tag stable builds `vX.Y.Z` and pre-releases `vX.Y.Z-beta.N` (N from 1 to 998). Promote by publishing the final tag for the same base version. The stable APK has a higher Android version code than every beta of that version. Both main-app builds must use the existing release key. Keep Room migrations forward-compatible through promotion.
 
 Release builds require a local `keystore.properties` file. See [`keystore.properties.example`](keystore.properties.example) for the required fields; never commit signing credentials.
 

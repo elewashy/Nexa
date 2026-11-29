@@ -13,5 +13,5 @@ for name in DownloadTask HttpProber SegmentDownloader DownloadSegment SegmentPla
         > "$source_dir/legacy/$name.kt"
 done
 cp scripts/download-benchmark/DownloadBenchmark.kt "$source_dir/"
-./gradlew :app:testDebugUnitTest --tests 'com.elewashy.nexa.downloadbenchmark.DownloadBenchmark' "$@"
+./gradlew :app:testStableDebugUnitTest --tests 'com.elewashy.nexa.downloadbenchmark.DownloadBenchmark' "$@"
 echo "Results: ${NEXA_BENCH_OUTPUT:-/tmp/nexa-download-benchmark.csv}"

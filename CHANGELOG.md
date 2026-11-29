@@ -15,6 +15,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 - **Browser:** Saving, sharing, and previewing inline images no longer block the UI thread; large page images are downscaled for the preview.
 
+## [1.4.3] - Upcoming
+
+- Choose stable or pre-release updates in Settings. Pre-releases can update the main app or install alongside it with separate data.
+- Debug builds now install independently.
+
 ## [1.4.2] - 2026-10-13
 
 ### Added

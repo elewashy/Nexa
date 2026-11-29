@@ -67,7 +67,7 @@ class AppNavigatorTest {
             AppRoute.Settings(),
             AppRoute.Settings(SettingsDestination.General),
             AppRoute.AdBlock(AdBlockDestination.FilterLists),
-            AppRoute.Update,
+            AppRoute.Update("Nexa_V1.4.3.apk"),
         )
         val serializer = NavBackStackSerializer(AppRoute.serializer())
 
@@ -78,7 +78,7 @@ class AppNavigatorTest {
 
     @Test
     fun `every route has a distinct content key`() {
-        val routes = listOf(AppRoute.Browser, AppRoute.History, AppRoute.Bookmarks, AppRoute.Update) +
+        val routes = listOf(AppRoute.Browser, AppRoute.History, AppRoute.Bookmarks, AppRoute.Update()) +
             DownloadsPage.entries.map(AppRoute::Downloads) +
             AdBlockDestination.entries.map(AppRoute::AdBlock) +
             SettingsDestination.entries.map(AppRoute::Settings)

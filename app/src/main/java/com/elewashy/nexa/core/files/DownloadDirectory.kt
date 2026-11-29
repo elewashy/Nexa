@@ -11,10 +11,14 @@ import java.io.File
  * and the containment rule can never drift apart.
  */
 object DownloadDirectory {
-    private const val FOLDER_NAME = "Nexa"
+    private val folderName = when {
+        com.elewashy.nexa.BuildConfig.DEBUG -> "Nexa Debug"
+        com.elewashy.nexa.BuildConfig.UPDATE_CHANNEL == "prerelease-standalone" -> "Nexa Preview"
+        else -> "Nexa"
+    }
 
     /** `Downloads/Nexa` on shared storage. Not guaranteed to exist. */
-    fun root(): File = File(publicDownloads(), FOLDER_NAME)
+    fun root(): File = File(publicDownloads(), folderName)
 
     /** [root], creating it when missing. */
     fun ensureRoot(): File = root().also { if (!it.exists()) it.mkdirs() }

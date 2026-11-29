@@ -20,6 +20,10 @@
          gated by canRequestPackageInstalls() at runtime. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
 
+    <queries>
+        <package android:name="com.elewashy.nexa.prerelease" />
+    </queries>
+
     <application
         android:name=".NexaApp"
         android:allowBackup="true"

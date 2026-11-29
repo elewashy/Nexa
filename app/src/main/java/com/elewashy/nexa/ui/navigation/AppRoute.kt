@@ -28,7 +28,7 @@ sealed interface AppRoute : NavKey {
     data object Bookmarks : AppRoute
 
     @Serializable
-    data object Update : AppRoute
+    data class Update(val assetName: String? = null) : AppRoute
 
     @Serializable
     data class Downloads(val page: DownloadsPage = DownloadsPage.List) : AppRoute

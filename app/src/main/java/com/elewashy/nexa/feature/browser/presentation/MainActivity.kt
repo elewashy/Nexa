@@ -157,7 +157,6 @@ import com.elewashy.nexa.feature.downloads.presentation.service.DownloadService
 import com.elewashy.nexa.feature.history.presentation.screen.HistoryRoute
 import com.elewashy.nexa.feature.onboarding.presentation.OnboardingFlow
 import com.elewashy.nexa.feature.update.presentation.UpdateScreen
-import com.elewashy.nexa.feature.update.presentation.UpdateViewModel
 import com.elewashy.nexa.feature.update.presentation.UpdateCheckViewModel
 import com.elewashy.nexa.feature.update.presentation.components.AvailableUpdateDialog
 import com.elewashy.nexa.feature.settings.presentation.settings.settingsEntries
@@ -295,7 +294,6 @@ class MainActivity : AppCompatActivity() {
      * the navigation host on its next frame; the back stack itself is saved state.
      */
     private var requestedRoute by mutableStateOf<AppRoute?>(null)
-    private val updateViewModel: UpdateViewModel by viewModels()
 
     // ========== Context menu Compose state ==========
 
@@ -464,9 +462,10 @@ class MainActivity : AppCompatActivity() {
                 )
             }
 
-            entry<AppRoute.Update> {
+            entry<AppRoute.Update> { route ->
                 UpdateScreen(
-                    viewModel = updateViewModel,
+                    assetName = route.assetName,
+                    viewModel = hiltViewModel(),
                     onBackClick = navigator::back,
                 )
             }
@@ -475,7 +474,7 @@ class MainActivity : AppCompatActivity() {
             adBlockEntries(navigator)
             settingsEntries(
                 navigator = navigator,
-                onUpdateClick = { navigator.navigate(AppRoute.Update) },
+                onUpdateClick = { asset -> navigator.navigate(AppRoute.Update(asset)) },
             )
         }
 
@@ -489,7 +488,7 @@ class MainActivity : AppCompatActivity() {
                     onDismiss = updateCheckViewModel::dismissDialog,
                     onConfirm = {
                         updateCheckViewModel.dismissDialog()
-                        navigator.navigate(AppRoute.Update)
+                        navigator.navigate(AppRoute.Update())
                     },
                     setShowUpdateDialogOnLaunch = updateCheckViewModel::setShowUpdateDialogOnLaunch,
                     newVersion = availableVersion,

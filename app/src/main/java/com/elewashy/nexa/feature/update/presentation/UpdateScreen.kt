@@ -62,9 +62,11 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun UpdateScreen(
+    assetName: String?,
     viewModel: UpdateViewModel,
     onBackClick: () -> Unit,
 ) {
+    androidx.compose.runtime.LaunchedEffect(viewModel, assetName) { viewModel.load(assetName) }
     val context = LocalContext.current
     val adaptiveInfo = rememberAdaptiveLayoutInfo()
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
@@ -126,6 +128,11 @@ fun UpdateScreen(
                 title = {
                     Column {
                         Text(stringResource(viewModel.state.title))
+                        viewModel.releaseInfo?.let { release ->
+                            val target = if (release.targetPackage.endsWith(".prerelease"))
+                                R.string.prerelease_install_separately else R.string.prerelease_install_over_main
+                            Text("${release.version} · ${stringResource(target)}", style = MaterialTheme.typography.bodySmall)
+                        }
 
                         if (viewModel.state == State.DOWNLOADING) {
                             val pct = (viewModel.downloadProgress * 100).toInt()

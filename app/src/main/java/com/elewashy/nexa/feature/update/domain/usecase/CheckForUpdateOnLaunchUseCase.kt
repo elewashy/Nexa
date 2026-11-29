@@ -19,10 +19,10 @@ class CheckForUpdateOnLaunchUseCase @Inject constructor(
     private val managerUpdateRepository: ManagerUpdateRepository,
 ) {
     suspend operator fun invoke() {
-        if (!appPreferences.autoUpdateCheck.first()) return
+        if (com.elewashy.nexa.BuildConfig.DEBUG || !appPreferences.autoUpdateCheck.first()) return
         networkMonitor.online.first { it }
         try {
-            managerUpdateRepository.refresh()
+            managerUpdateRepository.getUpdateOrNull(refetch = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

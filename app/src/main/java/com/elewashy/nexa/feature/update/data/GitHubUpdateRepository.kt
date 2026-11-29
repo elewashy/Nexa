@@ -7,6 +7,7 @@ import com.elewashy.nexa.core.network.HttpClientProvider
 import com.elewashy.nexa.feature.update.data.dto.GitHubReleaseDto
 import com.elewashy.nexa.feature.update.domain.model.ReleaseHistoryEntry
 import com.elewashy.nexa.feature.update.domain.model.ReleaseInfo
+import com.elewashy.nexa.feature.update.domain.model.UpdateInstallationMode
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -15,7 +16,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
-import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -36,20 +36,13 @@ class GitHubUpdateRepository @Inject constructor(
     @Volatile
     private var releasesCache: List<GitHubReleaseDto>? = null
 
-    override suspend fun getLatestRelease(includePrereleases: Boolean): ReleaseInfo =
-        withContext(ioDispatcher) {
-            if (includePrereleases) {
-                val releases = fetchReleasesFromNetwork()
-                val release = releases.firstOrNull { !it.draft }
-                    ?: throw Exception("No releases found")
-                release.toReleaseInfo()
-            } else {
-                val body = executeGithubGet("$API_BASE/releases/latest")
-                gson.fromJson(body, GitHubReleaseDto::class.java)
-                    ?.toReleaseInfo()
-                    ?: throw Exception("Failed to parse release")
-            }
-        }
+    override suspend fun getInstallableReleases(
+        includePrereleases: Boolean,
+        installationMode: UpdateInstallationMode,
+    ): List<ReleaseInfo> = withContext(ioDispatcher) {
+        fetchReleasesFromNetwork().filter { !it.draft && (includePrereleases || !it.prerelease) }
+            .mapNotNull { it.toReleaseInfo(installationMode) }
+    }
 
     override suspend fun getReleases(includePrereleases: Boolean): List<ReleaseHistoryEntry> =
         withContext(ioDispatcher) {
@@ -63,9 +56,16 @@ class GitHubUpdateRepository @Inject constructor(
         }
 
     private fun fetchReleasesFromNetwork(): List<GitHubReleaseDto> {
-        val body = executeGithubGet("$API_BASE/releases?per_page=$PER_PAGE")
         val type = object : TypeToken<List<GitHubReleaseDto>>() {}.type
-        return gson.fromJson<List<GitHubReleaseDto>>(body, type) ?: emptyList()
+        return buildList {
+            var page = 1
+            do {
+                val body = executeGithubGet("$API_BASE/releases?per_page=$PER_PAGE&page=$page")
+                val batch = gson.fromJson<List<GitHubReleaseDto>>(body, type).orEmpty()
+                addAll(batch)
+                page++
+            } while (batch.size == PER_PAGE)
+        }
     }
 
     /**
@@ -102,44 +102,12 @@ class GitHubUpdateRepository @Inject constructor(
         }
     }
 
-    private fun GitHubReleaseDto.toReleaseInfo(): ReleaseInfo {
-        val apkAsset = assets.firstOrNull { asset ->
-            asset.name.equals("Nexa_V${tagName.removePrefix("v")}.apk", ignoreCase = true)
-        } ?: assets.singleOrNull { asset ->
-            asset.name.endsWith(".apk", ignoreCase = true)
-        }
-            ?: throw Exception("No APK asset found in release")
-        // Prefer the per-APK checksum file, then the generic multi-entry files.
-        val checksumAsset = assets.firstOrNull { asset ->
-            asset.name.equals("${apkAsset.name}.sha256", ignoreCase = true)
-        } ?: assets.firstOrNull { asset ->
-            asset.name.equals("checksums.txt", ignoreCase = true) ||
-                asset.name.equals("SHA256SUMS", ignoreCase = true)
-        }
-        return ReleaseInfo(
-            version = tagName.removePrefix("v"),
-            downloadUrl = apkAsset.browserDownloadUrl,
-            releaseNotes = body.orEmpty(),
-            createdAt = parseInstant(publishedAt, createdAt),
-            fileSize = apkAsset.size,
-            checksumUrl = checksumAsset?.browserDownloadUrl,
-        )
-    }
-
     private fun GitHubReleaseDto.toReleaseHistoryEntry(): ReleaseHistoryEntry =
         ReleaseHistoryEntry(
             version = tagName.removePrefix("v"),
             description = body.orEmpty(),
-            createdAt = parseInstant(publishedAt, createdAt)
+            createdAt = releaseDate()
         )
-
-    /**
-     * Malformed timestamps fall back to null (UI hides the date) instead of
-     * failing the whole check or showing a bogus epoch-relative time.
-     */
-    private fun parseInstant(publishedAt: String?, createdAt: String): Instant? =
-        runCatching { Instant.parse(publishedAt) }.getOrNull()
-            ?: runCatching { Instant.parse(createdAt) }.getOrNull()
 
     private fun Request.Builder.githubHeaders(): Request.Builder =
         header("Accept", "application/vnd.github+json")

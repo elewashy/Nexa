@@ -17,6 +17,7 @@ import com.elewashy.nexa.feature.browser.domain.model.SearchEngine
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadFilterCategory
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadSettingsDefaults
 import com.elewashy.nexa.ui.theme.AppThemeMode
+import com.elewashy.nexa.feature.update.domain.model.UpdateInstallationMode
 import com.elewashy.nexa.core.common.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -112,6 +113,14 @@ class DataStoreAppPreferences @Inject constructor(
 
     override suspend fun setShowUpdateDialogOnLaunch(enabled: Boolean) {
         dataStore.edit { it[KEY_SHOW_UPDATE_DIALOG_ON_LAUNCH] = enabled }
+    }
+
+    override suspend fun setIncludePreReleaseUpdates(enabled: Boolean) {
+        dataStore.edit { it[KEY_INCLUDE_PRERELEASE_UPDATES] = enabled }
+    }
+
+    override suspend fun setPreReleaseInstallationMode(mode: Int) {
+        dataStore.edit { it[KEY_PRERELEASE_INSTALLATION_MODE] = UpdateInstallationMode.fromStoredValue(mode).storedValue }
     }
 
     override suspend fun setVideoDownloadButton(enabled: Boolean) {
@@ -210,6 +219,10 @@ class DataStoreAppPreferences @Inject constructor(
             languageTag = this[KEY_LANGUAGE_TAG],
             autoUpdateCheck = this[KEY_AUTO_UPDATE_CHECK] ?: true,
             showUpdateDialogOnLaunch = this[KEY_SHOW_UPDATE_DIALOG_ON_LAUNCH] ?: true,
+            includePreReleaseUpdates = this[KEY_INCLUDE_PRERELEASE_UPDATES] ?: (com.elewashy.nexa.BuildConfig.UPDATE_CHANNEL != "stable"),
+            preReleaseInstallationMode = UpdateInstallationMode.fromStoredValue(
+                this[KEY_PRERELEASE_INSTALLATION_MODE] ?: UpdateInstallationMode.MainApp.storedValue
+            ).storedValue,
             videoDownloadButton = this[KEY_VIDEO_DOWNLOAD_BUTTON] ?: true,
             browserNavigationBarPosition = BrowserNavigationBarPosition.fromStoredValue(
                 this[KEY_BROWSER_NAVIGATION_BAR_POSITION] ?: BrowserNavigationBarPosition.Bottom.storedValue
@@ -251,6 +264,8 @@ class DataStoreAppPreferences @Inject constructor(
         val KEY_LANGUAGE_TAG = stringPreferencesKey("language_tag")
         val KEY_AUTO_UPDATE_CHECK = booleanPreferencesKey("auto_update_check")
         val KEY_SHOW_UPDATE_DIALOG_ON_LAUNCH = booleanPreferencesKey("show_update_dialog_on_launch")
+        val KEY_INCLUDE_PRERELEASE_UPDATES = booleanPreferencesKey("include_prerelease_updates")
+        val KEY_PRERELEASE_INSTALLATION_MODE = intPreferencesKey("prerelease_installation_mode")
         val KEY_VIDEO_DOWNLOAD_BUTTON = booleanPreferencesKey("video_download_button")
         val KEY_BROWSER_NAVIGATION_BAR_POSITION = intPreferencesKey("browser_navigation_bar_position")
         val KEY_SELECTED_SEARCH_ENGINE = intPreferencesKey("selected_search_engine")

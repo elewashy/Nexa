@@ -14,4 +14,6 @@ data class ReleaseInfo(
      * `checksums.txt`, `SHA256SUMS`), or null when the release publishes none.
      */
     val checksumUrl: String? = null,
+    val targetPackage: String = "com.elewashy.nexa",
+    val assetName: String = "Nexa_V$version.apk",
 )

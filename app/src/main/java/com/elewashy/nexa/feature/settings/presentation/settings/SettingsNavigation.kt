@@ -15,7 +15,7 @@ import com.elewashy.nexa.ui.navigation.AppRoute
  */
 fun EntryProviderScope<AppRoute>.settingsEntries(
     navigator: AppNavigator,
-    onUpdateClick: () -> Unit,
+    onUpdateClick: (String) -> Unit,
 ) {
     entry<AppRoute.Settings> { route ->
         SettingsPage(
@@ -30,7 +30,7 @@ fun EntryProviderScope<AppRoute>.settingsEntries(
 private fun SettingsPage(
     page: SettingsDestination,
     navigator: AppNavigator,
-    onUpdateClick: () -> Unit,
+    onUpdateClick: (String) -> Unit,
 ) {
     val open: (SettingsDestination) -> Unit = { destination ->
         navigator.navigate(AppRoute.Settings(destination))

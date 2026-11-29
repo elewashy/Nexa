@@ -1,102 +1,83 @@
 name: CI
-
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - app/**
-      - gradle/**
-      - gradle/libs.versions.toml
-      - build.gradle.kts
-      - settings.gradle.kts
-      - gradle.properties
-      - gradlew
-      - gradlew.bat
-      - .github/workflows/ci.yml
-      - .github/workflows/release.yml
-      - .github/actions/**
-      - CHANGELOG.md
-      - scripts/**
   pull_request:
-    paths:
-      - app/**
-      - gradle/**
-      - gradle/libs.versions.toml
-      - build.gradle.kts
-      - settings.gradle.kts
-      - gradle.properties
-      - gradlew
-      - gradlew.bat
-      - .github/workflows/ci.yml
-      - .github/workflows/release.yml
-      - .github/actions/**
-      - CHANGELOG.md
-      - scripts/**
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  android:
-    name: Android Checks
+  changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-
+    outputs:
+      android: ${{ steps.paths.outputs.android }}
+      release: ${{ steps.paths.outputs.release }}
+      javascript: ${{ steps.paths.outputs.javascript }}
+      notes: ${{ steps.paths.outputs.notes }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
-
-      - name: Set up Android environment
-        uses: ./.github/actions/setup-android-env
-
-      - name: Set up Node.js for scriptlet tests
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
-
-      - name: Run JavaScript tests
-        working-directory: app/src/test/js
+      - id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          npm ci
-          npm test
-
-      - name: Validate changelog for app version
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            base=$(git merge-base "$BASE" "$HEAD_SHA")
+          elif git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            base=$BASE
+          else
+            base=$(git hash-object -t tree /dev/null)
+          fi
+          git diff --no-renames --name-only -z "$base" "$HEAD_SHA" | bash scripts/ci-changes.sh >> "$GITHUB_OUTPUT"
+      - if: steps.paths.outputs.notes == 'true'
         run: bash scripts/changelog-version.sh validate
 
-      - name: Run unit tests, assemble debug APK, and lint
-        run: ./gradlew testDebugUnitTest assembleDebug lintDebug --no-daemon --stacktrace
+  javascript:
+    needs: changes
+    if: needs.changes.outputs.javascript == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/src/test/js/package-lock.json
+      - working-directory: app/src/test/js
+        run: npm ci && npm test
+
+  android:
+    name: Android Checks
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-android-env
+      - run: ./gradlew testStableDebugUnitTest assembleStableDebug lintStableDebug --stacktrace
 
   release:
     name: Minified Release Build
+    needs: changes
+    if: needs.changes.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      ORG_GRADLE_PROJECT_allowUnsignedRelease: ${{ github.event_name == 'pull_request' }}
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-
-      - name: Set up Android environment
-        uses: ./.github/actions/setup-android-env
-
-      - name: Prepare signing config
-        if: github.event_name == 'push'
-        uses: ./.github/actions/prepare-signing
-        with:
-          signing-key: ${{ secrets.SIGNING_KEY }}
-          signing-key-alias: ${{ secrets.SIGNING_KEY_ALIAS }}
-          signing-key-password: ${{ secrets.SIGNING_KEY_PASSWORD }}
-          signing-store-password: ${{ secrets.SIGNING_STORE_PASSWORD }}
-
-      - name: Assemble minified release APK and lint
-        run: ./gradlew assembleRelease lintRelease --no-daemon --stacktrace
+      - uses: ./.github/actions/setup-android-env
+      - run: ./gradlew assembleStableRelease lintStableRelease -PallowUnsignedRelease=true --stacktrace
