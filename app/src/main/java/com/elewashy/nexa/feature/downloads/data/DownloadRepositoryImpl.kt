@@ -1,6 +1,6 @@
 package com.elewashy.nexa.feature.downloads.data
 
-import android.app.NotificationManager
+import android.os.SystemClock
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -140,12 +140,7 @@ class DownloadRepositoryImpl @Inject constructor(
 
     // ── Delegates ──────────────────────────────────────────────────────
 
-    /**
-     * Notification manager — instantiated on first [attachService] and reused
-     * thereafter. Holds a `Service` reference internally, so we rebuild it when
-     * the hosting service changes (e.g. process restart).
-     */
-    private var notifManager: DownloadNotificationManager? = null
+    private val notifManager by lazy { DownloadNotificationManager(context) }
 
     /** Download id allocator; seeded from Room metadata at init. */
     private val idCounter = AtomicLong(0)
@@ -268,12 +263,13 @@ class DownloadRepositoryImpl @Inject constructor(
         }
         appScope.launch(Dispatchers.Main.immediate) {
             runtimeSettings.autoRetry.collect { enabled ->
+                val wasEnabled = autoRetryEnabled
                 autoRetryEnabled = enabled
                 if (!enabled) {
                     autoRetryJobs.values.forEach(Job::cancel)
                     autoRetryJobs.clear()
                     autoRetryCounts.clear()
-                } else if (stateLoaded) {
+                } else if (!wasEnabled && stateLoaded) {
                     downloadItems.values
                         .filter { it.status == DownloadStatus.FAILED }
                         .forEach(::scheduleAutoRetry)
@@ -294,12 +290,6 @@ class DownloadRepositoryImpl @Inject constructor(
                 }
                 stateLoaded = true
                 withContext(Dispatchers.Main.immediate) {
-                    // Promote to foreground only when restored work is genuinely
-                    // ACTIVE — a sticky restart with only paused work must not
-                    // hold a dataSync FGS or show a phantom Preparing notification.
-                    attachedService?.takeIf { hasActiveWork() }?.let { service ->
-                        notifManager?.startForegroundImmediately(service)
-                    }
                     // Restored records re-reserve their filenames: a restored
                     // item whose .part is gone must not lose its name to a new
                     // download — resuming it later would collide on the .part.
@@ -308,15 +298,9 @@ class DownloadRepositoryImpl @Inject constructor(
                             reservedFileNames.add(item.fileName)
                         }
                     }
-                    notifManager?.syncNotifications(downloadItems.values)
+                    notifManager.syncNotifications(downloadItems)
                     store.startBatchLoop()
-                    // Recover retryable failures from the previous session.
-                    // Retries that could not start the foreground service from
-                    // the background are left failed (no re-arm loop); a new
-                    // session is their wake point.
-                    downloadItems.values
-                        .filter { it.status == DownloadStatus.FAILED }
-                        .forEach { scheduleAutoRetry(it) }
+                    // A restored failure is history. Only a new attempt starts a retry budget.
                     emit(force = true)
                 }
                 Log.d(TAG, "DownloadRepository initialised")
@@ -364,44 +348,21 @@ class DownloadRepositoryImpl @Inject constructor(
     //  Service attach / detach
     // ===================================================================
 
-    override fun attachService(service: Service) {
+    override fun attachService(service: Service): Boolean {
+        if (!notifManager.ensureForegroundForActiveWork(service)) {
+            return false
+        }
+        if (attachedService === service) return true
         attachedService = service
-
-        // Instantiate or refresh the notification manager with the live service
-        // reference (it needs Service.startForeground / stopForeground access).
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notifManager = DownloadNotificationManager(service, nm).also { it.createChannel() }
-
-        // Android 12+ requires startForeground() within 5 seconds of startService().
-        // Satisfy it immediately with a DEFERRED notification; it only becomes
-        // visible if the FGS is held long enough, and paused-only services are
-        // stopped via stopServiceIfIdle before that happens.
-        notifManager?.startForegroundImmediately(service)
         ensureInitialised()
         registerNetworkCallback()
+        return true
     }
 
     override fun detachService() {
         attachedService ?: return
 
-        // Preserve pre-refactor behaviour: when the foreground-service host goes
-        // away, stop any in-flight downloads. The engine instance is kept alive
-        // (it's a singleton owned by this repository), so we pause each active
-        // task instead of calling engine.close().
-        val active = downloadItems.values.filter {
-            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PENDING
-        }
-        active.forEach { engine.pause(it.id) }
-
-        // The service going away pauses active work. Render that state into the same
-        // per-download notification id instead of cancelling it; otherwise users see
-        // disappearing/stuck progress notifications and lose the Resume action.
-        active.forEach {
-            it.status = DownloadStatus.PAUSED
-            it.downloadSpeedBytesPerSecond = 0
-            notifManager?.updateNotification(it, downloadItems.values)
-        }
-        notifManager?.updateSummary(downloadItems.values)
+        pauseServiceWork()
 
         // Final persistence: capture the consistent snapshot here on main
         // (cheap, bounded, no I/O) and hand the write to the serialized
@@ -415,10 +376,9 @@ class DownloadRepositoryImpl @Inject constructor(
         }
 
         unregisterNetworkCallback()
-        notifManager = null
+        notifManager.detachService()
 
         attachedService = null
-        emit(force = true) // Items flipped to PAUSED outside updateStatus — show it now
         Log.d(TAG, "DownloadRepository detached from service")
     }
 
@@ -426,32 +386,19 @@ class DownloadRepositoryImpl @Inject constructor(
         _notificationsWarning.value = null
     }
 
-    /**
-     * dataSync FGS quota exhausted. Pause everything, tell the user why, and let
-     * [DownloadNotificationManager.updateSummary] demote the service out of the
-     * foreground (paused-only work must not hold a dataSync FGS). The service
-     * then stops itself — Android kills the process if `onTimeout` doesn't.
-     */
-    override fun handleForegroundTimeout() {
-        val active = downloadItems.values.filter { it.status in ACTIVE_STATUSES }
-        Log.w(TAG, "Foreground-service timeout — pausing ${active.size} active download(s)")
-
-        active.forEach { item -> engine.pause(item.id) }
-
-        // Demote FIRST: STOP_FOREGROUND_REMOVE cancels all grouped notifications,
-        // so the explanatory per-item notifications must be posted AFTER it or
-        // they vanish. (Engine PAUSED callbacks arrive asynchronously — the app
-        // scope runs on Dispatchers.Default — so nothing else reposts them.)
-        notifManager?.demoteFromForeground()
-        active.forEach { item ->
-            item.status = DownloadStatus.PAUSED
-            item.downloadSpeedBytesPerSecond = 0
-            notifManager?.showSystemTimeoutPausedNotification(item)
+    private fun pauseServiceWork() {
+        val items = downloadItems.values.filter {
+            it.status in ACTIVE_STATUSES || (it.status == DownloadStatus.PAUSED && it.wasWaitingForNetwork)
         }
-        notifManager?.updateSummary(downloadItems.values)
-        // task.pause() set PAUSED synchronously; persist the transition now so
-        // a kill after the quota timeout can't lose it.
-        store.postUpsert(active.map { it.id })
+        items.forEach { item ->
+            item.wasWaitingForNetwork = false
+            if (engine.hasTask(item.id)) engine.pause(item.id) else updateStatus(item, DownloadStatus.PAUSED)
+        }
+    }
+
+    override fun handleForegroundTimeout() {
+        pauseServiceWork()
+        notifManager.detachService()
     }
 
     override fun stopServiceIfIdle() {
@@ -470,8 +417,9 @@ class DownloadRepositoryImpl @Inject constructor(
         // Network-waiting items need the registered connectivity callback to
         // auto-resume — stopping the service would unregister it and strand
         // them until a manual resume.
-        if (downloadItems.values.any { it.wasWaitingForNetwork }) return
+        if (downloadItems.values.any { it.status == DownloadStatus.PAUSED && it.wasWaitingForNetwork }) return
         Log.d(TAG, "No active work — stopping download service")
+        notifManager.detachService()
         svc.stopSelf()
     }
 
@@ -539,12 +487,12 @@ class DownloadRepositoryImpl @Inject constructor(
 
     override suspend fun resume(id: Long) = withContext(Dispatchers.Main.immediate) {
         awaitInitialised()
-        routedResumes.remove(id)
+        val routed = routedResumes.remove(id)
         downloadItems[id]?.let { item ->
             // A manual resume resets the automatic-retry budget.
-            cancelAutoRetry(item.id)
-            if (item.status == DownloadStatus.PAUSED || item.status == DownloadStatus.FAILED) {
-                if (item.errorMessage == DownloadTask.ERROR_FILE_MISSING && !restartMissingFile(item)) {
+            if (!routed) cancelAutoRetry(item.id)
+            if (item.status == DownloadStatus.PAUSED || item.status == DownloadStatus.FAILED || item.status == DownloadStatus.MISSING) {
+                if (item.status == DownloadStatus.MISSING && !restartMissingFile(item)) {
                     stopServiceIfIdle()
                     return@withContext
                 }
@@ -580,7 +528,7 @@ class DownloadRepositoryImpl @Inject constructor(
             return false
         }
 
-        if (attachedService == null) {
+        if (!notifManager.isForeground) {
             // A download must run under the foreground service or the system
             // kills it as soon as the app is backgrounded. This happens when
             // the user resumes from the Downloads screen after the idle
@@ -632,6 +580,7 @@ class DownloadRepositoryImpl @Inject constructor(
             Log.d(TAG, "Re-enqueueing: ${item.fileName}")
             engine.restoreTask(item, restoredSegments(item.id))
         }
+        updateStatus(item, DownloadStatus.PENDING)
         engine.resume(item.id)
     }
 
@@ -667,9 +616,11 @@ class DownloadRepositoryImpl @Inject constructor(
             item.totalBytes = -1
             item.etaSeconds = -1
             item.metadata = item.metadata.copy(etag = null, lastModified = null, resolvedUrl = null)
-            // Keep the missing-file marker until the reset is durable so a failed write remains retryable.
+            // Persist the reset before routing the resume through the foreground service.
             store.upsertNow(listOf(item.id))
-            emit(force = true)
+            if (downloadItems[item.id] !== item) return false
+            item.errorMessage = null
+            updateStatus(item, DownloadStatus.PAUSED)
             return true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -691,9 +642,9 @@ class DownloadRepositoryImpl @Inject constructor(
         missing.forEach { snapshot ->
             val item = downloadItems[snapshot.id] ?: return@forEach
             if (item.status == DownloadStatus.COMPLETED && item.filePath == snapshot.filePath) {
-                item.errorMessage = DownloadTask.ERROR_FILE_MISSING
+                item.errorMessage = null
                 reservedFileNames.add(item.fileName)
-                updateStatus(item, DownloadStatus.FAILED)
+                updateStatus(item, DownloadStatus.MISSING)
             }
         }
     }
@@ -747,6 +698,7 @@ class DownloadRepositoryImpl @Inject constructor(
                 arrayOf(item.mimeType, item.mimeType),
                 null,
             )
+            notifManager.updateIfVisible(item)
             RenameDownloadResult.Success
         } catch (error: Exception) {
             Log.e(TAG, "Failed to persist rename for $id", error)
@@ -798,8 +750,8 @@ class DownloadRepositoryImpl @Inject constructor(
 
                 // 3) Cancel the per-item notification and update the summary
                 //    with the item already removed from the map.
-                notifManager?.cancelNotification(item.id)
-                notifManager?.updateSummary(downloadItems.values)
+                notifManager.cancelNotification(item.id)
+                notifManager.updateSummary()
 
                 // 4) Now tell the engine to stop and clean up files.
                 //    The engine's CANCELLED callback will short-circuit because
@@ -854,10 +806,6 @@ class DownloadRepositoryImpl @Inject constructor(
                 cancelAutoRetry(item.id)
                 item.downloadSpeedBytesPerSecond = 0
                 updateStatus(item, DownloadStatus.PAUSED)
-
-                if (item.wasWaitingForNetwork) {
-                    notifManager?.showNetworkWaitNotification(item)
-                }
             }
             DownloadStatus.COMPLETED -> {
                 cancelAutoRetry(item.id)
@@ -868,7 +816,6 @@ class DownloadRepositoryImpl @Inject constructor(
                 // Completion is terminal — the resume cache is only consumed
                 // when restoring resumable tasks; keep it from accumulating.
                 restoredSegmentCache.remove(item.id)
-                lastNotificationUpdateById.remove(item.id)
                 updateStatus(item, DownloadStatus.COMPLETED)
                 scanMediaFile(item.filePath, item.mimeType)
             }
@@ -876,6 +823,7 @@ class DownloadRepositoryImpl @Inject constructor(
                 updateStatus(item, DownloadStatus.FAILED)
                 scheduleAutoRetry(item)
             }
+            DownloadStatus.MISSING -> updateStatus(item, newStatus)
             DownloadStatus.CANCELLED -> {
                 // CANCELLED is normally handled by cancelInternal().
                 // This path only fires if the engine cancels internally
@@ -887,8 +835,8 @@ class DownloadRepositoryImpl @Inject constructor(
                     reservedFileNames.remove(item.fileName)
                     restoredSegmentCache.remove(item.id)
                     lastNotificationUpdateById.remove(item.id)
-                    notifManager?.cancelNotification(item.id)
-                    notifManager?.updateSummary(downloadItems.values)
+                    notifManager.cancelNotification(item.id)
+                    notifManager.updateSummary()
                     store.postDelete(item.id)
                     emit(force = true) // Item removed — structural change, show it now
                 }
@@ -911,7 +859,7 @@ class DownloadRepositoryImpl @Inject constructor(
      */
     private fun scheduleAutoRetry(item: DownloadItem) {
         if (!autoRetryEnabled) return
-        if (item.errorMessage in NON_RETRYABLE_ERRORS || item.errorMessage == DownloadTask.ERROR_UNSAFE_RESUME) return
+        if (item.errorMessage in NON_RETRYABLE_ERRORS) return
 
         val attempt = autoRetryCounts.getOrDefault(item.id, 0)
         if (attempt >= AUTO_RETRY_DELAYS_MS.size) {
@@ -937,10 +885,9 @@ class DownloadRepositoryImpl @Inject constructor(
             Log.i(TAG, "Auto-retrying: ${current.fileName}")
             if (!resumeInternal(current)) {
                 // Service not startable from the background (Android 12+).
-                // Leave the item failed — the next session's init sweep or a
-                // manual resume retries it. Re-arming here would loop forever
+                // Leave the item failed for manual resume. Re-arming here would loop forever
                 // against the background-start restriction.
-                Log.w(TAG, "Auto-retry deferred to next session (background): ${current.fileName}")
+                Log.w(TAG, "Auto-retry blocked by background restrictions: ${current.fileName}")
             }
         }
     }
@@ -1009,7 +956,6 @@ class DownloadRepositoryImpl @Inject constructor(
                 downloadItems[downloadId] = item
                 // No engine.enqueue here — a queued task would sit on an
                 // uninitialised writer until the user resumes.
-                persistNow(downloadId)
                 updateStatus(item, DownloadStatus.FAILED)
                 // Release the URL reservation first (the finally would only run
                 // afterwards) so stopServiceIfIdle can actually stop the service.
@@ -1035,6 +981,7 @@ class DownloadRepositoryImpl @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    if (downloadItems[downloadId] !== item || item.status != DownloadStatus.PENDING) return@launch
                     Log.e(TAG, "Initial record persist failed for $downloadId", e)
                     item.errorMessage = "Unable to persist download before starting"
                     updateStatus(item, DownloadStatus.FAILED)
@@ -1042,7 +989,7 @@ class DownloadRepositoryImpl @Inject constructor(
                     return@launch
                 }
                 if (downloadItems[downloadId] !== item || item.status != DownloadStatus.PENDING) return@launch
-                if (attachedService == null) {
+                if (!notifManager.isForeground) {
                     // Creation can outlive the foreground service (system
                     // pressure, Android 15 dataSync timeout). A download running
                     // outside the FGS is killed as soon as the app is backgrounded,
@@ -1056,6 +1003,7 @@ class DownloadRepositoryImpl @Inject constructor(
                     // manual resume instead of running unprotected.
                     routeResumeThroughService(item)
                 } else {
+                    notifManager.renderChild(item)
                     engine.enqueue(item)
                 }
             }
@@ -1071,7 +1019,7 @@ class DownloadRepositoryImpl @Inject constructor(
 
     private fun maybeEmitNotificationsWarning() {
         if (notificationsWarningEmitted) return
-        if (notifManager?.areNotificationsEnabled() != false) return
+        if (notifManager.areNotificationsEnabled()) return
         notificationsWarningEmitted = true
         _notificationsWarning.value = context.getString(R.string.notifications_disabled_warning)
         Log.w(TAG, "Download started while notifications are disabled")
@@ -1087,13 +1035,22 @@ class DownloadRepositoryImpl @Inject constructor(
         // use an early-return guard like `if (old == newStatus) return` — that
         // would skip the notification update and emission for every status change.
         item.status = newStatus
+        if (newStatus == DownloadStatus.DOWNLOADING) {
+            lastNotificationUpdateById[item.id] = SystemClock.elapsedRealtime()
+        } else {
+            lastNotificationUpdateById.remove(item.id)
+        }
 
-        notifManager?.updateNotification(item, downloadItems.values)
+        if (newStatus == DownloadStatus.MISSING) {
+            notifManager.updateIfVisible(item)
+        } else {
+            notifManager.renderChild(item)
+        }
         when (newStatus) {
             // Status transitions are structural: persist immediately so a
             // process kill can't regress them; the latest progress and segment
             // rows ride along in the same snapshot.
-            DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.PAUSED ->
+            DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.MISSING, DownloadStatus.PAUSED ->
                 persistNow(item.id)
             // PENDING/DOWNLOADING coalesce with the batched progress writes.
             else -> store.markProgress(item.id)
@@ -1105,10 +1062,12 @@ class DownloadRepositoryImpl @Inject constructor(
                     if (prunedIds.isNotEmpty()) {
                         withContext(Dispatchers.Main.immediate) {
                             prunedIds.forEach { id ->
+                                notifManager.cancelNotification(id)
                                 downloadItems.remove(id)
                                 engine.remove(id)
                                 lastNotificationUpdateById.remove(id)
                             }
+                            notifManager.updateSummary()
                             emit(force = true)
                         }
                     }
@@ -1125,18 +1084,18 @@ class DownloadRepositoryImpl @Inject constructor(
 
     private fun updateProgress(item: DownloadItem) {
         // Item is shared between engine and service — fields are already up-to-date
-        if (!downloadItems.containsKey(item.id)) return
+        if (downloadItems[item.id] !== item || item.status != DownloadStatus.DOWNLOADING) return
 
         // Emit to observers, throttled (see emit) — notifications throttle separately
         emit()
 
-        // Throttle notification updates to avoid Android's rate limit (5/sec).
-        // Without this, 8 segments × multiple downloads can easily exceed 5/sec.
-        val now = System.currentTimeMillis()
-        val lastForItem = lastNotificationUpdateById[item.id] ?: 0L
-        if (now - lastForItem >= NOTIFICATION_THROTTLE_MS) {
+        // Share the package's progress-update budget across concurrent transfers.
+        val now = SystemClock.elapsedRealtime()
+        val lastForItem = lastNotificationUpdateById[item.id] ?: now
+        val interval = maxOf(NOTIFICATION_THROTTLE_MS, 250L * lastNotificationUpdateById.size)
+        if (now - lastForItem >= interval) {
             lastNotificationUpdateById[item.id] = now
-            notifManager?.updateNotification(item, downloadItems.values)
+            notifManager.renderChild(item)
         }
 
         // Hot path: only mark the id dirty — the store's batch loop persists
@@ -1247,7 +1206,7 @@ class DownloadRepositoryImpl @Inject constructor(
 
     /**
      * Deterministic DB-vs-filesystem reconciliation at startup:
-     *  - COMPLETED but the final file is gone → FAILED/ERROR_FILE_MISSING
+     *  - COMPLETED but the final file is gone → MISSING
      *    (never surface a completed download whose file is missing).
      *  - Not completed, final file present at expected size and no `.part`
      *    → the rename landed but the completion write was interrupted by the
@@ -1260,8 +1219,8 @@ class DownloadRepositoryImpl @Inject constructor(
         val partFile = File(item.filePath + DownloadTask.PART_SUFFIX)
         return when {
             item.status == DownloadStatus.COMPLETED && hasStorageWritePermission() && !finalFile.isFile -> item.apply {
-                status = DownloadStatus.FAILED
-                errorMessage = DownloadTask.ERROR_FILE_MISSING
+                status = DownloadStatus.MISSING
+                errorMessage = null
             }
             item.status != DownloadStatus.COMPLETED &&
                 item.status != DownloadStatus.CANCELLED &&
@@ -1269,6 +1228,10 @@ class DownloadRepositoryImpl @Inject constructor(
                 finalFile.length() == item.totalBytes && !partFile.exists() -> item.apply {
                 status = DownloadStatus.COMPLETED
                 downloadedBytes = item.totalBytes
+                errorMessage = null
+            }
+            item.status == DownloadStatus.FAILED && item.errorMessage == DownloadTask.ERROR_FILE_MISSING -> item.apply {
+                status = DownloadStatus.MISSING
                 errorMessage = null
             }
             else -> item
@@ -1311,7 +1274,7 @@ class DownloadRepositoryImpl @Inject constructor(
         return ids.mapNotNull { id ->
             val item = downloadItems[id] ?: return@mapNotNull null
             when (item.status) {
-                DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED, DownloadStatus.FAILED -> {
+                DownloadStatus.PENDING, DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED, DownloadStatus.FAILED -> {
                     val snapshot = engine.snapshotProgress(id, item.status)
                     val effective = if (snapshot.segments.isEmpty()) {
                         if (engine.hasTask(id)) emptyList() else restoredSegmentCache[id].orEmpty()
@@ -1598,7 +1561,7 @@ class DownloadRepositoryImpl @Inject constructor(
      * an actual foreground service, or the system kills it.
      */
     private fun handleNetworkAvailable() {
-        if (attachedService == null) return
+        val service = attachedService ?: return
         val active = connectivityManager.activeNetwork ?: return
         if (connectivityManager.getNetworkCapabilities(active)
                 ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) return
@@ -1609,7 +1572,7 @@ class DownloadRepositoryImpl @Inject constructor(
 
         if (waitingDownloads.isEmpty()) return
 
-        if (notifManager?.ensureForegroundForActiveWork() != true) {
+        if (!notifManager.ensureForegroundForActiveWork(service)) {
             Log.w(TAG, "Auto-resume deferred — cannot re-enter foreground from background")
             return
         }
@@ -1717,7 +1680,7 @@ class DownloadRepositoryImpl @Inject constructor(
          * the user immediately instead of burning the retry budget.
          */
         private val NON_RETRYABLE_ERRORS = setOf(
-            DownloadTask.ERROR_FILE_MISSING,
+            DownloadTask.ERROR_UNSAFE_RESUME,
             DownloadTask.ERROR_RESUME_URL_DEAD,
             DownloadTask.ERROR_STORAGE_PERMISSION,
             DownloadTask.ERROR_LINK_REFRESH_FAILED,

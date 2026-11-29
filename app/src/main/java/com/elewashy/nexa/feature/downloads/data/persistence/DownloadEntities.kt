@@ -14,6 +14,7 @@ object DownloadStatusCodes {
     const val COMPLETED = 3
     const val FAILED = 4
     const val CANCELLED = 5
+    const val MISSING = 6
 
     fun toCode(status: DownloadStatus): Int = when (status) {
         DownloadStatus.PENDING -> PENDING
@@ -21,6 +22,7 @@ object DownloadStatusCodes {
         DownloadStatus.PAUSED -> PAUSED
         DownloadStatus.COMPLETED -> COMPLETED
         DownloadStatus.FAILED -> FAILED
+        DownloadStatus.MISSING -> MISSING
         DownloadStatus.CANCELLED -> CANCELLED
     }
 
@@ -30,6 +32,7 @@ object DownloadStatusCodes {
         PAUSED -> DownloadStatus.PAUSED
         COMPLETED -> DownloadStatus.COMPLETED
         FAILED -> DownloadStatus.FAILED
+        MISSING -> DownloadStatus.MISSING
         CANCELLED -> DownloadStatus.CANCELLED
         else -> DownloadStatus.PAUSED
     }

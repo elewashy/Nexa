@@ -80,7 +80,7 @@ class DownloadsViewModelDeleteConfirmationTest {
 
         override fun handleForegroundTimeout() = Unit
         override fun stopServiceIfIdle() = Unit
-        override fun attachService(service: android.app.Service) = Unit
+        override fun attachService(service: android.app.Service) = true
         override fun detachService() = Unit
         override suspend fun start(request: DownloadRequest) = Unit
         override suspend fun pause(id: Long) = Unit

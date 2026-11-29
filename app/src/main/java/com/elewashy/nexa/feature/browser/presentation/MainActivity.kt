@@ -692,6 +692,7 @@ class MainActivity : AppCompatActivity() {
                                         item.createdAt >= started.startedAt - DOWNLOAD_MATCH_TOLERANCE_MS &&
                                         (item.status == DownloadStatus.COMPLETED ||
                                             item.status == DownloadStatus.FAILED ||
+                                            item.status == DownloadStatus.MISSING ||
                                             item.status == DownloadStatus.CANCELLED)
                                 }
                             }

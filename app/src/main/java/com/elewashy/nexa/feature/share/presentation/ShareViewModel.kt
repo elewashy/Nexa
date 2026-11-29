@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import androidx.core.net.toUri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.ViewModel
@@ -13,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import com.elewashy.nexa.R
 import com.elewashy.nexa.core.format.LocalizedFormatters
 import com.elewashy.nexa.core.common.ApplicationScope
+import com.elewashy.nexa.core.notifications.postNotification
 import com.elewashy.nexa.core.notifications.NotificationChannels
 import com.elewashy.nexa.feature.downloads.presentation.service.DownloadService
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadMetadata
@@ -277,6 +279,7 @@ class ShareViewModel @Inject constructor(
     }
 
     private fun startConversion(quality: VideoQuality) {
+        val conversionTag = "conversion:${java.util.UUID.randomUUID()}"
         val resourceContent = quality.url.removePrefix(MediaLabel.CONVERT_PREFIX)
         val referer = uiState.value.sharedUrl
         val feedbackMessage = appContext.getString(R.string.converting_quality_message, quality.quality)
@@ -287,19 +290,19 @@ class ShareViewModel @Inject constructor(
             }
         ) {
             try {
-                withContext(Dispatchers.Main) { showConversionNotification(quality.quality) }
+                withContext(Dispatchers.Main) { showConversionNotification(conversionTag, quality.quality) }
                 val downloadUrl = videoExtractorRepository.convertYouTubeVideo(resourceContent)
                 withContext(Dispatchers.Main) {
-                    cancelConversionNotification()
+                    cancelConversionNotification(conversionTag)
                     startDownload(quality.copy(url = downloadUrl), referer)
                 }
             } catch (cancellation: CancellationException) {
+                cancelConversionNotification(conversionTag)
                 throw cancellation
             } catch (e: Exception) {
                 Log.e(TAG, "Conversion failed", e)
                 withContext(Dispatchers.Main) {
-                    cancelConversionNotification()
-                    showConversionFailedNotification(quality.quality, e.message)
+                    showConversionFailedNotification(conversionTag, quality.quality, e.message)
                 }
             }
         }
@@ -371,21 +374,9 @@ class ShareViewModel @Inject constructor(
             return
         }
         try {
-            NotificationChannels.ensure(
-                notificationManager = manager,
-                id = NotificationChannels.DOWNLOADS,
-                name = appContext.getString(R.string.download_notification_channel_name),
-                importance = NotificationChannels.IMPORTANCE_LOW,
-                description = appContext.getString(R.string.download_notification_channel_description),
-                showBadge = false,
-            )
-            // Stable bounded code (no timestamp seeding — see downloads notification
-            // codes). Offset past CONVERSION_NOTIFICATION_ID AND above
-            // DownloadNotificationManager's item-code range (0..899_999) so the
-            // fallback notifications can never collide with per-item codes.
-            val requestCode =
-                ((fileName.hashCode() and 0x7FFFFFFF) % FALLBACK_NOTIFICATION_ID_RANGE) +
-                    FALLBACK_NOTIFICATION_ID_BASE
+            NotificationChannels.ensureDownloads(appContext, manager)
+            val token = java.util.UUID.randomUUID().toString()
+            startIntent.data = "nexa://shared-download/$token".toUri()
             val notification = NotificationCompat.Builder(appContext, NotificationChannels.DOWNLOADS)
                 .setSmallIcon(R.drawable.ic_stat_download)
                 .setContentTitle(fileName)
@@ -393,15 +384,15 @@ class ShareViewModel @Inject constructor(
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setAutoCancel(true)
                 .setContentIntent(
-                    PendingIntent.getService(
+                    PendingIntent.getForegroundService(
                         appContext,
-                        requestCode,
+                        0,
                         startIntent,
                         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                     )
                 )
                 .build()
-            manager.notify(requestCode, notification)
+            manager.postNotification("shared-download:$token", 1, notification)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to post tap-to-download notification", e)
         }
@@ -417,7 +408,7 @@ class ShareViewModel @Inject constructor(
     private fun getFileProperties(quality: VideoQuality): Pair<String, String?> =
         if (quality.type == VideoQuality.MediaType.AUDIO) MIME_AUDIO_MP3 to "mp3" else MIME_VIDEO_MP4 to null
 
-    private fun showConversionNotification(quality: String) {
+    private fun showConversionNotification(conversionTag: String, quality: String) {
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureConversionChannel(manager)
         val notification = NotificationCompat.Builder(appContext, NOTIFICATION_CHANNEL_ID)
@@ -428,15 +419,15 @@ class ShareViewModel @Inject constructor(
             .setProgress(0, 0, true)
             .setOngoing(true)
             .build()
-        manager.notify(CONVERSION_NOTIFICATION_ID, notification)
+        manager.postNotification(conversionTag, CONVERSION_NOTIFICATION_ID, notification)
     }
 
-    private fun cancelConversionNotification() {
+    private fun cancelConversionNotification(conversionTag: String) {
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.cancel(CONVERSION_NOTIFICATION_ID)
+        manager.cancel(conversionTag, CONVERSION_NOTIFICATION_ID)
     }
 
-    private fun showConversionFailedNotification(quality: String, error: String?) {
+    private fun showConversionFailedNotification(conversionTag: String, quality: String, error: String?) {
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureConversionChannel(manager)
         val notification = NotificationCompat.Builder(appContext, NOTIFICATION_CHANNEL_ID)
@@ -446,7 +437,7 @@ class ShareViewModel @Inject constructor(
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .build()
-        manager.notify(CONVERSION_NOTIFICATION_ID, notification)
+        manager.postNotification(conversionTag, CONVERSION_NOTIFICATION_ID, notification)
     }
 
     private fun ensureConversionChannel(manager: NotificationManager) {
@@ -454,7 +445,7 @@ class ShareViewModel @Inject constructor(
             notificationManager = manager,
             id = NOTIFICATION_CHANNEL_ID,
             name = appContext.getString(R.string.youtube_conversion_channel_name),
-            importance = NotificationChannels.IMPORTANCE_LOW,
+            importance = NotificationManager.IMPORTANCE_LOW,
             description = appContext.getString(R.string.youtube_conversion_channel_description),
             showBadge = false,
         )
@@ -475,14 +466,5 @@ class ShareViewModel @Inject constructor(
         const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         const val CONVERSION_NOTIFICATION_ID = 9999
         const val NOTIFICATION_CHANNEL_ID = NotificationChannels.YOUTUBE_CONVERSION
-
-        /**
-         * Tap-to-download fallback notification IDs: above the download
-         * notification manager's item-code range (0..899_999) and below its
-         * group summary ID (999_999) so they can collide with neither.
-         */
-        const val FALLBACK_NOTIFICATION_ID_BASE = 910_000
-        // Kept strictly below 999_999 — that ID is the downloads group summary.
-        const val FALLBACK_NOTIFICATION_ID_RANGE = 89_000
     }
 }

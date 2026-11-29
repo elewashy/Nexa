@@ -66,6 +66,7 @@ private val ACTIVE_TAB_STATUSES = setOf(
     DownloadStatus.PAUSED,
     DownloadStatus.PENDING,
     DownloadStatus.FAILED,
+    DownloadStatus.MISSING,
 )
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
