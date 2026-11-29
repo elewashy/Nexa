@@ -21,6 +21,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.webkit.URLUtil
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -103,6 +104,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.elewashy.nexa.R
 import com.elewashy.nexa.core.common.BrowserUrls
 import com.elewashy.nexa.core.display.RefreshRateManager
@@ -136,6 +139,7 @@ import com.elewashy.nexa.feature.browser.domain.usecase.InlineImagePurpose
 import com.elewashy.nexa.feature.browser.domain.usecase.SaveInlineImageUseCase
 import com.elewashy.nexa.feature.browser.presentation.webview.WebViewConfigurator
 import com.elewashy.nexa.feature.browser.presentation.webview.WebViewSessionState
+import com.elewashy.nexa.feature.browser.presentation.webview.PullToRefreshGesture
 import com.elewashy.nexa.feature.browser.presentation.webview.ContextMenuResult
 import com.elewashy.nexa.feature.browser.presentation.screen.ContextMenuAction
 import com.elewashy.nexa.feature.browser.presentation.screen.Base64ImageDialog
@@ -334,6 +338,7 @@ class MainActivity : AppCompatActivity() {
         private const val SESSION_CAPTURE_DEBOUNCE_MS = 1_500L
         private const val BROWSER_REFRESH_TRIGGER_DP = 80f
         private const val BROWSER_REFRESH_MIN_VISIBLE_MS = 300L
+        private const val PULL_TO_REFRESH_BRIDGE_NAME = "__NEXA_PULL_TO_REFRESH__"
         private const val DOWNLOAD_MATCH_TOLERANCE_MS = 2_000L
         private const val THUMBNAIL_MAX_WIDTH_PX = 240
         private const val THUMBNAIL_MAX_HEIGHT_PX = 360
@@ -1455,6 +1460,7 @@ class MainActivity : AppCompatActivity() {
             WebViewConfigurator.configure(this, isPrivate = tab?.isPrivate == true)
 
             installPullToRefreshTouchBridge(pullBridge)
+            installPullToRefreshFrameObserver()
 
             // ── Long-press → Compose context menu via state ──
             setOnLongClickListener {
@@ -1640,10 +1646,15 @@ class MainActivity : AppCompatActivity() {
         var onPullDistanceChange: (Float) -> Unit = {}
         var onPullRefresh: () -> Unit = {}
 
-        var downY = 0f
-        var adjustedPullDistance = 0f
-        var isPulling = false
+        @Volatile
+        var nestedTouchOwner = false
+
         var webViewGestureCancelled = false
+
+        @JavascriptInterface
+        fun onTouchStartedInFrame(isNestedFrame: Boolean) {
+            if (isNestedFrame) nestedTouchOwner = true
+        }
     }
 
     // This listener only intercepts an actual pull gesture. Returning false for
@@ -1651,75 +1662,111 @@ class MainActivity : AppCompatActivity() {
     // calling performClick here would duplicate WebView's own click handling.
     @SuppressLint("ClickableViewAccessibility")
     private fun WebView.installPullToRefreshTouchBridge(bridge: PullToRefreshTouchBridge) {
-        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-        val density = resources.displayMetrics.density
-        val triggerDistance = BROWSER_REFRESH_TRIGGER_DP * density
+        val gesture = PullToRefreshGesture(
+            touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
+            triggerDistance = BROWSER_REFRESH_TRIGGER_DP * resources.displayMetrics.density,
+        )
+
+        removeJavascriptInterface(PULL_TO_REFRESH_BRIDGE_NAME)
+        addJavascriptInterface(bridge, PULL_TO_REFRESH_BRIDGE_NAME)
 
         setOnTouchListener { _, event ->
-            // A gesture that started while a modal sheet covered the page belongs to that sheet,
-            // never to the page: drop all of it, including the parts that arrive after the sheet
-            // has gone, so dismissing the sheet can never click whatever lies beneath.
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                bridge.swallowGesture = bridge.isInputBlocked()
+                bridge.swallowGesture = bridge.isInputBlocked() || bridge.isRefreshing()
+                bridge.nestedTouchOwner = false
+                gesture.onDown(
+                    x = event.rawX,
+                    y = event.rawY,
+                    topLevelCanScrollUp = canScrollVertically(-1),
+                    nestedTouchOwner = false,
+                )
             }
             if (bridge.swallowGesture) {
                 if (event.actionMasked == MotionEvent.ACTION_UP ||
                     event.actionMasked == MotionEvent.ACTION_CANCEL
-                ) {
-                    bridge.swallowGesture = false
-                }
+                ) bridge.swallowGesture = false
                 return@setOnTouchListener true
             }
             if (bridge.isRefreshing()) return@setOnTouchListener false
 
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    bridge.downY = event.rawY
-                    bridge.adjustedPullDistance = 0f
-                    bridge.isPulling = false
-                    bridge.webViewGestureCancelled = false
-                    false
-                }
-
                 MotionEvent.ACTION_MOVE -> {
-                    val dragDistance = event.rawY - bridge.downY
-                    val canPull = !canScrollVertically(-1) && dragDistance > touchSlop
-                    if (bridge.isPulling || canPull) {
-                        if (!bridge.webViewGestureCancelled) {
-                            cancelActiveWebViewGesture(event)
-                            bridge.webViewGestureCancelled = true
-                        }
-                        bridge.isPulling = true
-                        bridge.adjustedPullDistance =
-                            (dragDistance - touchSlop).coerceAtLeast(0f) * 0.5f
-                        bridge.onPullDistanceChange(
-                            calculatePullToRefreshOffset(
-                                adjustedDistancePulled = bridge.adjustedPullDistance,
-                                thresholdPx = triggerDistance,
+                    if (bridge.nestedTouchOwner) gesture.markNestedTouchOwner()
+                    when (val decision = gesture.onMove(event.rawX, event.rawY)) {
+                        is PullToRefreshGesture.Decision.Pull -> {
+                            if (!bridge.webViewGestureCancelled) {
+                                cancelActiveWebViewGesture(event)
+                                bridge.webViewGestureCancelled = true
+                            }
+                            bridge.onPullDistanceChange(
+                                calculatePullToRefreshOffset(
+                                    adjustedDistancePulled = decision.distance,
+                                    thresholdPx = BROWSER_REFRESH_TRIGGER_DP *
+                                        resources.displayMetrics.density,
+                                )
                             )
-                        )
-                        true
-                    } else {
-                        false
+                            true
+                        }
+                        PullToRefreshGesture.Decision.CancelPull -> {
+                            bridge.webViewGestureCancelled = false
+                            bridge.onPullDistanceChange(0f)
+                            false
+                        }
+                        PullToRefreshGesture.Decision.Pass,
+                        PullToRefreshGesture.Decision.Refresh -> false
                     }
                 }
 
-                MotionEvent.ACTION_UP,
-                MotionEvent.ACTION_CANCEL -> {
-                    if (bridge.isPulling) {
-                        val shouldRefresh = bridge.adjustedPullDistance > triggerDistance
-                        bridge.isPulling = false
-                        bridge.adjustedPullDistance = 0f
+                MotionEvent.ACTION_UP -> when (gesture.onUp()) {
+                    PullToRefreshGesture.Decision.CancelPull -> {
+                        bridge.webViewGestureCancelled = false
                         bridge.onPullDistanceChange(0f)
-                        if (shouldRefresh) bridge.onPullRefresh()
                         true
-                    } else {
-                        false
                     }
+                    PullToRefreshGesture.Decision.Refresh -> {
+                        bridge.webViewGestureCancelled = false
+                        bridge.onPullDistanceChange(0f)
+                        bridge.onPullRefresh()
+                        true
+                    }
+                    else -> false
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    val wasPulling = gesture.onCancel()
+                    bridge.webViewGestureCancelled = false
+                    if (wasPulling == PullToRefreshGesture.Decision.CancelPull) {
+                        bridge.onPullDistanceChange(0f)
+                        true
+                    } else false
                 }
 
                 else -> false
             }
+        }
+    }
+
+    private fun WebView.installPullToRefreshFrameObserver() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        try {
+            WebViewCompat.addDocumentStartJavaScript(
+                this,
+                """
+                (function () {
+                  var bridge = window.__NEXA_PULL_TO_REFRESH__;
+                  if (!bridge || typeof bridge.onTouchStartedInFrame !== 'function') return;
+                  var nested = window !== window.top;
+                  var report = function () {
+                    try { bridge.onTouchStartedInFrame(nested); } catch (ignored) {}
+                  };
+                  window.addEventListener('touchstart', report, true);
+                  window.addEventListener('pointerdown', report, true);
+                })();
+                """.trimIndent(),
+                setOf("*"),
+            )
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Pull-to-refresh frame observer unavailable", e)
         }
     }
 
