@@ -13,7 +13,7 @@ import androidx.compose.runtime.snapshotFlow
 /** Keep the accepted prefix when a paste exceeds the field's character limit. */
 internal fun truncateInput(limit: (String) -> String) = InputTransformation {
     val accepted = limit(asCharSequence().toString())
-    if (accepted.length < length) delete(accepted.length, length)
+    if (accepted.length < length) replace(accepted.length, length, "")
 }
 
 @Composable
