@@ -12,7 +12,14 @@ fi
 
 command="$1"
 output_file="${2:-}"
-version="$(awk -F '"' '/versionName[[:space:]]*=/ { print $2; exit }' app/build.gradle.kts)"
+version="$(awk -F '"' '/^val baseVersion =/ { print $2; exit }' app/build.gradle.kts)"
+if [[ -n "${RELEASE_TAG:-}" && "$RELEASE_TAG" != "v$version" ]]; then
+  number=${RELEASE_TAG#"v$version-beta."}
+  if [[ "$number" == "$RELEASE_TAG" || ! "$number" =~ ^[1-9][0-9]{0,2}$ || "$number" == 999 ]]; then
+    echo "Expected v$version or v$version-beta.N with N from 1 to 998" >&2
+    exit 1
+  fi
+fi
 
 if [ -z "$version" ]; then
   printf 'Could not read versionName from app/build.gradle.kts\n' >&2
@@ -41,7 +48,7 @@ case "$command" in
       exit 2
     fi
     {
-      printf '## %s\n\n' "$version"
+      printf '## %s\n\n' "${RELEASE_TAG:-$version}"
       printf '%s\n' "$section"
     } > "$output_file"
     printf 'Wrote release notes for version %s to %s.\n' "$version" "$output_file"

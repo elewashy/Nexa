@@ -11,6 +11,7 @@ import com.elewashy.nexa.feature.downloads.data.DownloadRepository
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadRequest
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -109,18 +110,14 @@ class DownloadService : Service() {
     //  Lifecycle
     // ===================================================================
 
-    override fun onCreate() {
-        super.onCreate()
-
-        // Hands the service reference to the repository so it can satisfy the
-        // Android 12+ 5-second startForeground contract and own any
-        // Service-scoped notification posting.
-        repository.attachService(this)
-
-        Log.d(TAG, "DownloadService created (custom engine)")
-    }
+    private var attached = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!repository.attachService(this)) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        attached = true
         if (intent == null) {
             // Sticky restart with no pending command — stop unless something is
             // genuinely ACTIVE (DOWNLOADING/PENDING) or a start is in flight.
@@ -136,13 +133,14 @@ class DownloadService : Service() {
             ACTION_CANCEL_DOWNLOAD -> handleControlIntent(intent, Control.CANCEL)
             ACTION_REMOVE_DOWNLOAD -> handleControlIntent(intent, Control.REMOVE)
             ACTION_RETRY_DOWNLOAD  -> handleControlIntent(intent, Control.RETRY)
+            else -> repository.stopServiceIfIdle()
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        if (attached) repository.detachService()
         super.onDestroy()
-        repository.detachService()
         Log.d(TAG, "DownloadService destroyed")
     }
 
@@ -153,12 +151,12 @@ class DownloadService : Service() {
      * throws a fatal [android.app.RemoteServiceException] if we don't.
      */
     @Suppress("OVERRIDE_DEPRECATION")
-    override fun onTimeout(startId: Int) {
+    override fun onTimeout(startId: Int, fgsType: Int) {
         Log.w(TAG, "dataSync FGS quota exhausted (startId=$startId) — pausing downloads")
         // Pauses active downloads, posts explanatory notifications, and demotes
         // the service out of the foreground; downloads stay resumable.
         repository.handleForegroundTimeout()
-        stopSelf(startId)
+        stopSelf()
     }
 
     // ===================================================================
@@ -188,7 +186,7 @@ class DownloadService : Service() {
                 runCatching { com.google.gson.Gson().fromJson(it, com.elewashy.nexa.feature.downloads.domain.model.DownloadMetadata::class.java) }.getOrNull()
             } ?: com.elewashy.nexa.feature.downloads.domain.model.DownloadMetadata(),
         )
-        appScope.launch { repository.start(request) }
+        appScope.launch(Dispatchers.Main.immediate) { repository.start(request) }
     }
 
     private fun handleControlIntent(intent: Intent, control: Control) {
@@ -197,7 +195,7 @@ class DownloadService : Service() {
             repository.stopServiceIfIdle()
             return
         }
-        appScope.launch {
+        appScope.launch(Dispatchers.Main.immediate) {
             when (control) {
                 Control.PAUSE  -> repository.pause(id)
                 Control.RESUME -> repository.resume(id)

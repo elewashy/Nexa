@@ -29,6 +29,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumFlexibleTopAppBar
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -52,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.elewashy.nexa.BuildConfig
 import com.elewashy.nexa.R
 import com.elewashy.nexa.core.util.relativeTime
+import com.elewashy.nexa.feature.update.domain.model.UpdateInstallationMode
 import com.elewashy.nexa.ui.adaptive.rememberAdaptiveLayoutInfo
 import com.elewashy.nexa.ui.components.common.AppSnackbarHost
 import com.elewashy.nexa.ui.components.settings.ListSection
@@ -66,7 +70,7 @@ import kotlinx.coroutines.launch
 fun UpdatesSettingsScreen(
     onBackClick: () -> Unit,
     onChangelogClick: () -> Unit,
-    onUpdateClick: () -> Unit,
+    onUpdateClick: (String) -> Unit,
     viewModel: UpdatesSettingsViewModel,
 ) {
     val context = LocalContext.current
@@ -74,7 +78,31 @@ fun UpdatesSettingsScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var isChecking by rememberSaveable { mutableStateOf(false) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    val choices by viewModel.choices.collectAsStateWithLifecycle()
+    if (choosing) {
+        AlertDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text(stringResource(R.string.choose_version)) },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { choosing = false }) { Text(stringResource(R.string.cancel)) } },
+            text = {
+                LazyColumn {
+                    items(choices) { release ->
+                        TextButton(onClick = {
+                            choosing = false
+                            onUpdateClick(release.assetName)
+                        }) {
+                            val target = if (release.targetPackage.endsWith(".prerelease"))
+                                R.string.prerelease_install_separately else R.string.prerelease_install_over_main
+                            Text("${release.version} · ${stringResource(target)}")
+                        }
+                    }
+                }
+            },
+        )
+    }
+    var isChecking by remember { mutableStateOf(false) }
 
     val hasUpdate by viewModel.hasUpdate.collectAsStateWithLifecycle()
     val managerVersion by viewModel.managerVersion.collectAsStateWithLifecycle()
@@ -83,6 +111,8 @@ fun UpdatesSettingsScreen(
 
     val autoUpdateCheck = preferencesState?.autoUpdateCheck
     val showUpdateDialogOnLaunch = preferencesState?.showUpdateDialogOnLaunch
+    val includePreReleaseUpdates = preferencesState?.includePreReleaseUpdates
+    val preReleaseInstallationMode = preferencesState?.preReleaseInstallationMode
 
     val upToDateMessage = stringResource(R.string.app_up_to_date)
     val checkFailedMessage = stringResource(R.string.update_check_failed)
@@ -115,17 +145,13 @@ fun UpdatesSettingsScreen(
                         .widthIn(max = adaptiveInfo.listMaxWidth)
                         .padding(horizontal = adaptiveInfo.horizontalPadding, vertical = 8.dp)
                         .height(56.dp),
-                    enabled = !isChecking,
+                    enabled = !isChecking && !BuildConfig.DEBUG,
                     onClick = {
                         scope.launch {
-                            if (hasUpdate) {
-                                onUpdateClick()
-                                return@launch
-                            }
                             isChecking = true
                             try {
                                 when (val result = viewModel.checkUpdates()) {
-                                    UpdatesSettingsViewModel.CheckUpdateResult.UpdateAvailable -> onUpdateClick()
+                                    UpdatesSettingsViewModel.CheckUpdateResult.UpdateAvailable -> choosing = true
                                     is UpdatesSettingsViewModel.CheckUpdateResult.RateLimited ->
                                         snackbarHostState.showSnackbar(result.message)
                                     UpdatesSettingsViewModel.CheckUpdateResult.Failed ->
@@ -153,7 +179,7 @@ fun UpdatesSettingsScreen(
                         text = stringResource(
                             when {
                                 isChecking -> R.string.checking_for_updates
-                                hasUpdate -> R.string.view_update
+                                BuildConfig.DEBUG -> R.string.debug_updates_disabled
                                 else -> R.string.manual_update_check
                             }
                         )
@@ -255,29 +281,52 @@ fun UpdatesSettingsScreen(
             }
             }
 
-            item {
-            // ── Update settings section ──────────────────────────────────
-            ListSection(
-                modifier = Modifier.widthIn(max = adaptiveInfo.listMaxWidth),
-            ) {
-                SwitchSettingsItem(
-                    headlineContent = stringResource(R.string.update_checking_manager),
-                    supportingContent = stringResource(R.string.update_checking_manager_description),
-                    checked = autoUpdateCheck == true,
-                    enabled = autoUpdateCheck != null,
-                    onCheckedChange = { viewModel.setAutoUpdateCheck(it) },
-                )
+            if (!BuildConfig.DEBUG) {
+                item {
+                    // ── Update settings section ──────────────────────────────────
+                    ListSection(
+                        modifier = Modifier.widthIn(max = adaptiveInfo.listMaxWidth),
+                    ) {
+                        SwitchSettingsItem(
+                            headlineContent = stringResource(R.string.update_checking_manager),
+                            supportingContent = stringResource(R.string.update_checking_manager_description),
+                            checked = autoUpdateCheck == true,
+                            enabled = autoUpdateCheck != null,
+                            onCheckedChange = { viewModel.setAutoUpdateCheck(it) },
+                        )
 
-                AnimatedVisibility(visible = autoUpdateCheck == true) {
-                    SwitchSettingsItem(
-                        headlineContent = stringResource(R.string.show_update_dialog_on_launch),
-                        supportingContent = stringResource(R.string.show_update_dialog_on_launch_description),
-                        checked = showUpdateDialogOnLaunch == true,
-                        enabled = showUpdateDialogOnLaunch != null,
-                        onCheckedChange = { viewModel.setShowUpdateDialogOnLaunch(it) },
-                    )
+                        AnimatedVisibility(visible = autoUpdateCheck == true) {
+                            SwitchSettingsItem(
+                                headlineContent = stringResource(R.string.show_update_dialog_on_launch),
+                                supportingContent = stringResource(R.string.show_update_dialog_on_launch_description),
+                                checked = showUpdateDialogOnLaunch == true,
+                                enabled = showUpdateDialogOnLaunch != null,
+                                onCheckedChange = { viewModel.setShowUpdateDialogOnLaunch(it) },
+                            )
+                        }
+                        if (BuildConfig.UPDATE_CHANNEL != "prerelease-standalone") {
+                            SwitchSettingsItem(
+                                headlineContent = stringResource(R.string.include_prerelease_updates),
+                                supportingContent = stringResource(R.string.include_prerelease_updates_description),
+                                checked = includePreReleaseUpdates == true,
+                                enabled = includePreReleaseUpdates != null && !isChecking,
+                                onCheckedChange = viewModel::setIncludePreReleaseUpdates,
+                            )
+                            if (includePreReleaseUpdates == true) {
+                                SwitchSettingsItem(
+                                    headlineContent = stringResource(R.string.prerelease_install_separately),
+                                    supportingContent = stringResource(if (preReleaseInstallationMode == UpdateInstallationMode.SeparateApp)
+                                        R.string.prerelease_install_separately_description else R.string.prerelease_install_over_main_description),
+                                    checked = preReleaseInstallationMode == UpdateInstallationMode.SeparateApp,
+                                    enabled = !isChecking,
+                                    onCheckedChange = { separate -> viewModel.setPreReleaseInstallationMode(
+                                        if (separate) UpdateInstallationMode.SeparateApp else UpdateInstallationMode.MainApp
+                                    ) },
+                                )
+                            }
+                        }
+                    }
                 }
-            }
             }
 
         }

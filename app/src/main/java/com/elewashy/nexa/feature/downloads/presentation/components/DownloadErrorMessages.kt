@@ -6,7 +6,6 @@ import com.elewashy.nexa.feature.downloads.data.engine.DownloadTask
 
 @StringRes
 internal fun downloadErrorMessageResource(error: String?): Int = when (error) {
-    DownloadTask.ERROR_FILE_MISSING -> R.string.downloaded_file_missing
     DownloadTask.ERROR_LINK_REFRESH_FAILED -> R.string.download_link_refresh_failed
     DownloadTask.ERROR_SOURCE_UNAVAILABLE -> R.string.download_source_unavailable
     DownloadTask.ERROR_RESUME_URL_DEAD -> R.string.download_resume_url_dead

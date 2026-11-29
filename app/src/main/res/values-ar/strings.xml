@@ -202,7 +202,6 @@
     <string name="update_available">يتوفر تحديث</string>
     <string name="checking_for_updates">جارٍ التحقق من التحديثات…</string>
     <string name="manual_update_check">التحقق من وجود تحديثات</string>
-    <string name="view_update">عرض التحديث</string>
     <string name="changelog">سجل التغييرات</string>
     <string name="downloading_update">جارٍ تنزيل التحديث…</string>
     <string name="install_update">تثبيت</string>
@@ -789,4 +788,12 @@
     <string name="download_button_hide">إخفاء لهذه الصفحة</string>
     <string name="download_button_hidden">تم إخفاء زر التنزيل لهذه الصفحة</string>
     <string name="download_resume_unsafe">لا يمكن استئناف هذا التنزيل بأمان. تم الاحتفاظ بالملف الجزئي.</string>
+    <string name="include_prerelease_updates">تضمين الإصدارات التجريبية</string>
+    <string name="include_prerelease_updates_description">تلقي الإصدارات التجريبية المنشورة على GitHub</string>
+    <string name="choose_version">اختر إصدارًا</string>
+    <string name="debug_updates_disabled">إصدار التطوير · يمكن تحديثه باستخدام Android Studio أو adb</string>
+    <string name="prerelease_install_over_main">التثبيت فوق التطبيق الرئيسي</string>
+    <string name="prerelease_install_over_main_description">يحتفظ ببيانات التطبيق الرئيسي وإعداداته</string>
+    <string name="prerelease_install_separately">التثبيت كتطبيق منفصل</string>
+    <string name="prerelease_install_separately_description">يحفظ بيانات الإصدار التجريبي بمعزل عن التطبيق الرئيسي</string>
 </resources>

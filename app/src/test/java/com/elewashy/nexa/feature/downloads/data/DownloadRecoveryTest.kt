@@ -10,6 +10,7 @@ import com.elewashy.nexa.feature.downloads.data.engine.DownloadTask
 import com.elewashy.nexa.feature.downloads.data.persistence.DownloadStore
 import com.elewashy.nexa.feature.downloads.data.persistence.toEntity
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
+import com.elewashy.nexa.feature.downloads.domain.model.DownloadRequest
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadStatus
 import kotlinx.coroutines.*
 import org.junit.After
@@ -76,20 +77,48 @@ class DownloadRecoveryTest {
         assertTrue(file.delete())
         command { repository.refreshFileAvailability() }
         val item = repository.downloads.value.single()
-        assertEquals(DownloadStatus.FAILED, item.status)
-        assertEquals(DownloadTask.ERROR_FILE_MISSING, item.errorMessage)
+        assertEquals(DownloadStatus.MISSING, item.status)
+        assertNull(item.errorMessage)
     }
 
     @Test fun `missing completed file retries from zero with no stale segment state`() {
         seed()
         command { repository.refreshFileAvailability() }
-        assertEquals(DownloadTask.ERROR_FILE_MISSING, repository.downloads.value.single().errorMessage)
+        assertEquals(DownloadStatus.MISSING, repository.downloads.value.single().status)
         command { repository.retry(1) }
         val item = repository.downloads.value.single()
         assertEquals(0L, item.downloadedBytes)
         assertEquals(-1L, item.totalBytes)
         assertTrue(runBlocking { store.segmentsFor(1) }.isEmpty())
         assertEquals(0L, runBlocking { store.loadAll() }.single().downloadedBytes)
+    }
+
+    @Test fun `legacy missing marker migrates while a transfer failure stays failed`() {
+        runBlocking {
+            store.markLegacyImported()
+            val failure = DownloadItem(1, "https://example.com/file", file.name, file.path,
+                status = DownloadStatus.FAILED, errorMessage = "Temporary transfer failure")
+            store.upsertEntity(failure.toEntity())
+            store.upsertEntity(failure.copy(id = 2, errorMessage = DownloadTask.ERROR_FILE_MISSING).toEntity())
+        }
+        command { repository.refreshFileAvailability() }
+        val restored = repository.downloads.value.associateBy { it.id }
+        assertEquals(DownloadStatus.FAILED, restored.getValue(1).status)
+        assertEquals(DownloadStatus.MISSING, restored.getValue(2).status)
+        assertNull(restored.getValue(2).errorMessage)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        assertTrue(manager.activeNotifications.isEmpty())
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(4))
+        assertNull(shadowOf(context as android.app.Application).nextStartedService)
+
+        // A permission failure makes the new transfer deterministic without contacting a server.
+        shadowOf(context as android.app.Application).denyPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        command { repository.start(DownloadRequest("https://example.com/new", "new.bin", null, null, null, null, null, "TEST")) }
+        val newItem = repository.downloads.value.single { it.fileName == "new.bin" }
+        val children = manager.activeNotifications.filter { it.tag != null }
+        assertEquals("new.bin", children.single().notification.extras.getString(android.app.Notification.EXTRA_TITLE))
+        command { repository.remove(newItem.id) }
+        assertTrue(manager.activeNotifications.isEmpty())
     }
 
     @Test fun `revoked storage access is not mistaken for a deleted file`() {

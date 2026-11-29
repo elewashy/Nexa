@@ -7,6 +7,7 @@ import com.elewashy.nexa.R
 import com.elewashy.nexa.core.storage.AppPreferences
 import com.elewashy.nexa.feature.update.data.GitHubRateLimitedException
 import com.elewashy.nexa.feature.update.domain.ManagerUpdateRepository
+import com.elewashy.nexa.feature.update.domain.model.UpdateInstallationMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.SharingStarted
@@ -27,6 +28,8 @@ class UpdatesSettingsViewModel @Inject constructor(
     private val appPreferences: AppPreferences,
 ) : ViewModel() {
 
+    val choices = managerUpdateRepository.choices
+
     val managerVersion: StateFlow<String?> = managerUpdateRepository.version
     val hasUpdate: StateFlow<Boolean> = managerUpdateRepository.hasUpdate
     val updateReleasedAt = managerUpdateRepository.releasedAt
@@ -36,6 +39,10 @@ class UpdatesSettingsViewModel @Inject constructor(
             UpdatesPreferencesState(
                 autoUpdateCheck = settings.autoUpdateCheck,
                 showUpdateDialogOnLaunch = settings.showUpdateDialogOnLaunch,
+                includePreReleaseUpdates = settings.includePreReleaseUpdates,
+                preReleaseInstallationMode = UpdateInstallationMode.fromStoredValue(
+                    settings.preReleaseInstallationMode
+                ),
             )
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -66,9 +73,25 @@ class UpdatesSettingsViewModel @Inject constructor(
         viewModelScope.launch { appPreferences.setShowUpdateDialogOnLaunch(enabled) }
     }
 
+    fun setIncludePreReleaseUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            appPreferences.setIncludePreReleaseUpdates(enabled)
+            managerUpdateRepository.invalidate()
+        }
+    }
+
+    fun setPreReleaseInstallationMode(mode: UpdateInstallationMode) {
+        viewModelScope.launch {
+            appPreferences.setPreReleaseInstallationMode(mode.storedValue)
+            managerUpdateRepository.invalidate()
+        }
+    }
+
     data class UpdatesPreferencesState(
         val autoUpdateCheck: Boolean,
         val showUpdateDialogOnLaunch: Boolean,
+        val includePreReleaseUpdates: Boolean,
+        val preReleaseInstallationMode: UpdateInstallationMode,
     )
 
     sealed interface CheckUpdateResult {

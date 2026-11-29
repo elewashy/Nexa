@@ -1,15 +1,16 @@
 package com.elewashy.nexa.feature.update.domain
 
+import android.content.Context
+import android.content.pm.PackageManager
 import com.elewashy.nexa.BuildConfig
-import com.elewashy.nexa.core.common.ApplicationScope
+import com.elewashy.nexa.core.storage.AppPreferences
 import com.elewashy.nexa.feature.update.data.UpdateRepository
 import com.elewashy.nexa.feature.update.domain.model.ReleaseInfo
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
+import com.elewashy.nexa.feature.update.domain.model.UpdateInstallationMode
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.Instant
@@ -18,83 +19,73 @@ import javax.inject.Singleton
 
 @Singleton
 class ManagerUpdateRepository @Inject constructor(
-    private val updateRepository: UpdateRepository,
-    @param:ApplicationScope private val appScope: CoroutineScope,
+    private val repository: UpdateRepository,
+    private val preferences: AppPreferences,
+    @param:ApplicationContext private val context: Context,
 ) {
+    private val mutex = Mutex()
+    private var cachedPolicy: Pair<Boolean, UpdateInstallationMode>? = null
+    private val _choices = MutableStateFlow<List<ReleaseInfo>>(emptyList())
+    val choices = _choices.asStateFlow()
     private val _releasedAt = MutableStateFlow<Instant?>(null)
     private val _version = MutableStateFlow<String?>(null)
     private val _hasUpdate = MutableStateFlow(false)
-
-    // Read from multiple coroutines (splash check, update screen, settings);
-    // written only in refresh()/clearState().
-    @Volatile
-    private var cachedRelease: ReleaseInfo? = null
-
-    // Concurrent refresh() callers (splash + settings) share one in-flight
-    // fetch instead of hitting the same endpoint twice.
-    private val refreshMutex = Mutex()
-    private var inflightRefresh: Deferred<ReleaseInfo>? = null
-
-    val releasedAt: StateFlow<Instant?> = _releasedAt.asStateFlow()
-    val hasUpdate: StateFlow<Boolean> = _hasUpdate.asStateFlow()
-    val version: StateFlow<String?> = _version.asStateFlow()
-
-    suspend fun refresh(includePrereleases: Boolean = false): ReleaseInfo {
-        val deferred = refreshMutex.withLock {
-            // A completed deferred (success or failure) always triggers a new
-            // fetch; only a genuinely in-flight one is shared.
-            inflightRefresh?.takeUnless { it.isCompleted }
-                ?: appScope.async { doRefresh(includePrereleases) }
-                    .also { inflightRefresh = it }
-        }
-        return deferred.await()
-    }
-
-    suspend fun getUpdateOrNull(refetch: Boolean = false): ReleaseInfo? {
-        if (refetch || cachedRelease == null) refresh()
-        return cachedRelease?.takeIf { _hasUpdate.value }
-    }
-
-    fun clearState() {
-        _releasedAt.value = null
+    val releasedAt = _releasedAt.asStateFlow()
+    val version = _version.asStateFlow()
+    val hasUpdate = _hasUpdate.asStateFlow()
+    suspend fun invalidate() = mutex.withLock {
+        cachedPolicy = null
+        _choices.value = emptyList()
         _version.value = null
+        _releasedAt.value = null
         _hasUpdate.value = false
-        cachedRelease = null
     }
 
-    private suspend fun doRefresh(includePrereleases: Boolean): ReleaseInfo {
-        val release = updateRepository.getLatestRelease(includePrereleases)
-        _releasedAt.value = release.createdAt
-        _version.value = release.version
-        _hasUpdate.value = compareVersions(release.version, currentVersion()) > 0
-        cachedRelease = release
-        return release
+    suspend fun getUpdateOrNull(refetch: Boolean = false, assetName: String? = null): ReleaseInfo? = mutex.withLock {
+        if (BuildConfig.DEBUG) return null
+        val settings = preferences.settings.first()
+        val standalone = BuildConfig.UPDATE_CHANNEL == "prerelease-standalone"
+        val include = standalone || settings.includePreReleaseUpdates
+        val mode = if (standalone) UpdateInstallationMode.SeparateApp
+            else UpdateInstallationMode.fromStoredValue(settings.preReleaseInstallationMode)
+        val policy = include to mode
+        if (refetch || policy != cachedPolicy) {
+            val candidates = repository.getInstallableReleases(include, mode)
+                .filter { !standalone || it.targetPackage == context.packageName }
+                .sortedWith { a, b -> compareVersions(b.version, a.version) }
+            val installed = candidates.map { it.targetPackage }.distinct().associateWith(::installedVersion)
+            _choices.value = candidates.filter { release ->
+                val current = installed[release.targetPackage]
+                current == null || compareVersions(release.version, current) > 0
+            }
+            val latest = _choices.value.firstOrNull() ?: candidates.firstOrNull()
+            _version.value = latest?.version
+            _releasedAt.value = latest?.createdAt
+            _hasUpdate.value = _choices.value.isNotEmpty()
+            cachedPolicy = policy
+        }
+        if (assetName == null) _choices.value.firstOrNull() else _choices.value.firstOrNull { it.assetName == assetName }
     }
 
-    private fun currentVersion(): String =
-        BuildConfig.VERSION_NAME.replace(Regex("-.*$"), "")
+    @Suppress("DEPRECATION")
+    private fun installedVersion(packageName: String): String? = try {
+        context.packageManager.getPackageInfo(packageName, 0).versionName
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
 
     companion object {
-        /**
-         * Compares two dotted version strings numerically segment by segment,
-         * ignoring a leading lowercase `v`. Non-numeric segments compare as 0
-         * and missing trailing segments compare as 0 (so `1.2` == `1.2.0`).
-         *
-         * Returns a negative value if [latestVersion] < [currentVersion],
-         * zero if equal, and a positive value if it is greater.
-         *
-         * Pure function — testable without Android.
-         */
         internal fun compareVersions(latestVersion: String, currentVersion: String): Int {
-            val latest = latestVersion.removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
-            val current = currentVersion.removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
-            val maxLength = maxOf(latest.size, current.size)
-            for (index in 0 until maxLength) {
-                val latestPart = latest.getOrElse(index) { 0 }
-                val currentPart = current.getOrElse(index) { 0 }
-                if (latestPart != currentPart) return latestPart.compareTo(currentPart)
+            fun core(value: String) = value.removePrefix("v").substringBefore('-').split('.')
+            val latest = core(latestVersion)
+            val current = core(currentVersion)
+            for (index in 0 until maxOf(latest.size, current.size)) {
+                val a = latest.getOrNull(index)?.toIntOrNull() ?: 0
+                val b = current.getOrNull(index)?.toIntOrNull() ?: 0
+                if (a != b) return a.compareTo(b)
             }
-            return 0
+            fun stage(value: String) = value.substringAfter("-beta.", "").toIntOrNull() ?: Int.MAX_VALUE
+            return stage(latestVersion).compareTo(stage(currentVersion))
         }
     }
 }

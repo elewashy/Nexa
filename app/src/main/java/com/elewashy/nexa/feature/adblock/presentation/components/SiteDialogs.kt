@@ -1,5 +1,7 @@
 package com.elewashy.nexa.feature.adblock.presentation.components
 
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,7 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -47,8 +48,9 @@ fun AddSiteDialog(
     onAdd: (String) -> Boolean,
     onDismiss: () -> Unit,
 ) {
-    var input by rememberSaveable { mutableStateOf("") }
-    var invalid by rememberSaveable { mutableStateOf(false) }
+    val inputState = rememberTextFieldState("")
+    val input = inputState.text.toString()
+    var invalid by rememberSaveable(input) { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
     val submit = {
@@ -63,18 +65,14 @@ fun AddSiteDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.adblock_add_site_description), style = MaterialTheme.typography.bodyMedium)
                 OutlinedTextField(
-                    value = input,
-                    onValueChange = {
-                        input = it
-                        invalid = false
-                    },
+                    state = inputState,
                     label = { Text(stringResource(R.string.adblock_add_site_hint)) },
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     isError = invalid,
                     supportingText = if (invalid) ({ Text(stringResource(R.string.adblock_add_site_invalid)) }) else null,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Ltr),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    onKeyboardAction = { submit() },
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(focusRequester),

@@ -1,5 +1,6 @@
 package com.elewashy.nexa.ui.components.common
 
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +42,7 @@ fun AppSearchField(
     placeholder: String,
     modifier: Modifier = Modifier,
 ) {
+    val queryState = rememberSearchQueryState(query, onQueryChange)
     val keyboard = LocalSoftwareKeyboardController.current
     Surface(
         modifier = modifier.height(AppSearchFieldHeight),
@@ -61,17 +62,16 @@ fun AppSearchField(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
+                state = queryState,
                 modifier = Modifier.weight(1f),
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                onKeyboardAction = { keyboard?.hide() },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                     color = MaterialTheme.colorScheme.onSurface,
                 ),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                decorationBox = { innerTextField ->
+                decorator = { innerTextField ->
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
                             Text(

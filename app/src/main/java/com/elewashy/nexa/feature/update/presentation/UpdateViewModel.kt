@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.elewashy.nexa.R
 import com.elewashy.nexa.core.common.IoDispatcher
 import com.elewashy.nexa.core.network.HttpClientProvider
+import com.elewashy.nexa.core.storage.AppPreferences
 import com.elewashy.nexa.feature.update.data.UpdateArtifactVerifier
 import com.elewashy.nexa.feature.update.data.UpdateRepository
 import com.elewashy.nexa.feature.update.domain.ChangelogsRepository
@@ -28,6 +29,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
 import okhttp3.Call
 import okhttp3.Request
 import java.io.File
@@ -46,6 +48,7 @@ class UpdateViewModel @Inject constructor(
     @param:ApplicationContext private val appContext: Context,
     private val managerUpdateRepository: ManagerUpdateRepository,
     private val updateRepository: UpdateRepository,
+    private val appPreferences: AppPreferences,
     private val httpClientProvider: HttpClientProvider,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
@@ -94,10 +97,23 @@ class UpdateViewModel @Inject constructor(
     @Volatile
     private var activeCall: Call? = null
 
-    init {
+    private var initialized = false
+    private var requestedAsset: String? = null
+
+    fun load(assetName: String?) {
+        if (initialized) return
+        initialized = true
+        requestedAsset = assetName
+        fetchUpdate()
+        loadChangelogs()
+    }
+
+    private fun fetchUpdate() {
+        state = State.CAN_DOWNLOAD
+        errorMessage = null
         viewModelScope.launch {
             try {
-                releaseInfo = managerUpdateRepository.getUpdateOrNull()
+                releaseInfo = managerUpdateRepository.getUpdateOrNull(assetName = requestedAsset)
                     ?: throw Exception(appContext.getString(R.string.app_up_to_date))
 
                 val readyToInstall = withContext(ioDispatcher) {
@@ -111,14 +127,16 @@ class UpdateViewModel @Inject constructor(
                 errorMessage = e.message
             }
         }
-        loadChangelogs()
     }
 
     private fun loadChangelogs() {
         viewModelScope.launch {
             changelogsState = ChangelogsUiState.Loading
             changelogsState = try {
-                val releases = ChangelogsRepository(updateRepository, includePrereleases = false)
+                val releases = ChangelogsRepository(
+                    updateRepository,
+                    includePrereleases = appPreferences.settings.first().includePreReleaseUpdates,
+                )
                     .getReleases()
                 ChangelogsUiState.Loaded(releases)
             } catch (e: CancellationException) {
@@ -132,7 +150,7 @@ class UpdateViewModel @Inject constructor(
 
     fun downloadUpdate() {
         val release = releaseInfo ?: return
-        if (state == State.DOWNLOADING) return
+        if (state == State.DOWNLOADING || downloadJob?.isActive == true) return
 
         state = State.DOWNLOADING
         errorMessage = null
@@ -164,7 +182,7 @@ class UpdateViewModel @Inject constructor(
                     // Signing certificate must match the installed app even when
                     // the checksum check passed — the checksum proves origin, the
                     // certificate proves the APK can replace the running app.
-                    if (!UpdateArtifactVerifier.isSignedByInstalledAppSigner(appContext, partialFile)) {
+                    if (!matchesRelease(partialFile, release)) {
                         throw UpdateVerificationException(ERR_SIGNATURE_MISMATCH)
                     }
 
@@ -220,7 +238,7 @@ class UpdateViewModel @Inject constructor(
     }
 
     fun retryDownload() {
-        downloadUpdate()
+        if (releaseInfo == null) fetchUpdate() else downloadUpdate()
     }
 
     fun cancelUpdate() {
@@ -402,7 +420,7 @@ class UpdateViewModel @Inject constructor(
             return false
         }
 
-        if (!UpdateArtifactVerifier.isSignedByInstalledAppSigner(appContext, apk)) {
+        if (!matchesRelease(apk, release)) {
             apk.delete()
             meta.delete()
             return false
@@ -439,14 +457,27 @@ class UpdateViewModel @Inject constructor(
         return total?.takeIf { it.isNotEmpty() && it != "*" }?.toLongOrNull()
     }
 
-    private fun apkFile(): File =
-        File(updateDir, "Nexa_V${releaseInfo?.version ?: "update"}.apk")
+    @Suppress("DEPRECATION")
+    private fun matchesRelease(file: File, release: ReleaseInfo): Boolean {
+        val pm = appContext.packageManager
+        val archive = pm.getPackageArchiveInfo(file.absolutePath, 0) ?: return false
+        if (archive.packageName != release.targetPackage || archive.versionName != release.version) return false
+        val installed = try {
+            pm.getPackageInfo(release.targetPackage, 0)
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            null
+        }
+        return (installed == null || archive.versionCode > installed.versionCode) &&
+            UpdateArtifactVerifier.isSignedByInstalledAppSigner(appContext, file)
+    }
 
-    private fun partialApkFile(): File =
-        File(updateDir, "Nexa_V${releaseInfo?.version ?: "update"}.apk.part")
+    private fun apkFile(): File = File(updateDir, updateApkName())
 
-    private fun metadataFile(): File =
-        File(updateDir, "Nexa_V${releaseInfo?.version ?: "update"}.apk.meta")
+    private fun partialApkFile(): File = File(updateDir, "${updateApkName()}.part")
+
+    private fun metadataFile(): File = File(updateDir, "${updateApkName()}.meta")
+
+    private fun updateApkName(): String = requireNotNull(releaseInfo).assetName
 
     override fun onCleared() {
         downloadJob?.cancel()

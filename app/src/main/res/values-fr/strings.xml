@@ -202,7 +202,6 @@
     <string name="update_available">Mise à jour disponible</string>
     <string name="checking_for_updates">Recherche de mises à jour…</string>
     <string name="manual_update_check">Rechercher des mises à jour</string>
-    <string name="view_update">Voir la mise à jour</string>
     <string name="changelog">Journal des modifications</string>
     <string name="downloading_update">Téléchargement de la mise à jour…</string>
     <string name="install_update">Installer</string>
@@ -722,4 +721,12 @@
     <string name="download_button_hide">Masquer pour cette page</string>
     <string name="download_button_hidden">Bouton de téléchargement masqué pour cette page</string>
     <string name="download_resume_unsafe">Ce téléchargement ne peut pas être repris en toute sécurité. Votre fichier partiel a été conservé.</string>
+    <string name="include_prerelease_updates">Inclure les préversions</string>
+    <string name="include_prerelease_updates_description">Recevoir les préversions publiées sur GitHub</string>
+    <string name="choose_version">Choisir une version</string>
+    <string name="debug_updates_disabled">Version de développement · mise à jour via Android Studio ou adb</string>
+    <string name="prerelease_install_over_main">Installer sur l’application principale</string>
+    <string name="prerelease_install_over_main_description">Conserve les données et les paramètres de l’application principale</string>
+    <string name="prerelease_install_separately">Installer une application séparée</string>
+    <string name="prerelease_install_separately_description">Conserve les données de la préversion séparément</string>
 </resources>

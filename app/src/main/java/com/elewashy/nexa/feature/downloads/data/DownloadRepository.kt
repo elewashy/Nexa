@@ -50,14 +50,14 @@ interface DownloadRepository {
 
     /**
      * Signals the repository that the foreground service has started and is
-     * ready to receive `startForeground` calls. Called once from
-     * `DownloadService.onCreate`. Idempotent.
+     * ready to receive `startForeground` calls. Called from
+     * `DownloadService.onStartCommand`. Returns false if foreground promotion was denied.
      *
      * The Android foreground-service contract requires the Service instance
      * itself to invoke `startForeground` within 5 s of `startService`, so the
      * repository cannot do it directly — the service passes itself in.
      */
-    fun attachService(service: android.app.Service)
+    fun attachService(service: android.app.Service): Boolean
 
     /**
      * Releases the service reference obtained via [attachService]. Called from

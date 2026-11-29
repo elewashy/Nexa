@@ -9,5 +9,6 @@ enum class DownloadStatus {
     PAUSED,       // Download paused by user or system
     COMPLETED,    // Download finished successfully
     FAILED,       // Download failed due to an error
-    CANCELLED     // Download cancelled by user
+    CANCELLED,    // Download cancelled by user
+    MISSING       // Completed file is no longer available
 }

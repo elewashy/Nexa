@@ -10,7 +10,7 @@ plugins {
 }
 
 // Regenerate the checked-in attribution resource with:
-// ./gradlew :app:exportLibraryDefinitionsRelease -PgenerateLicenseMetadata
+// ./gradlew :app:exportLibraryDefinitionsStableRelease -PgenerateLicenseMetadata
 val generateLicenseMetadata = providers.gradleProperty("generateLicenseMetadata").isPresent
 if (generateLicenseMetadata) {
     apply(plugin = "com.mikepenz.aboutlibraries.plugin")
@@ -23,16 +23,22 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-fun signingProperty(name: String): String? = keystoreProperties.getProperty(name)?.takeIf { it.isNotBlank() }
+val signingEnvironment = mapOf(
+    "storeFile" to "SIGNING_STORE_FILE",
+    "storePassword" to "SIGNING_STORE_PASSWORD",
+    "keyAlias" to "SIGNING_KEY_ALIAS",
+    "keyPassword" to "SIGNING_KEY_PASSWORD",
+)
+fun signingProperty(name: String): String? =
+    (providers.environmentVariable(signingEnvironment.getValue(name)).orNull ?: keystoreProperties.getProperty(name))
+        ?.takeIf { it.isNotBlank() }
 
 val hasReleaseSigningConfig = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
     .all { signingProperty(it) != null }
 
 val requestedReleaseBuild = gradle.startParameter.taskNames.any { taskName ->
     val normalized = taskName.lowercase()
-    normalized.contains("assemblerelease") ||
-        normalized.contains("bundlerelease") ||
-        normalized.contains("packagerelease")
+    Regex("(assemble|bundle|package)(stable|prerelease|prereleasestandalone)?release$").containsMatchIn(normalized)
 }
 
 val allowUnsignedRelease = providers.gradleProperty("allowUnsignedRelease").orNull == "true"
@@ -45,6 +51,13 @@ if (requestedReleaseBuild && !hasReleaseSigningConfig && !allowUnsignedRelease) 
     )
 }
 
+val baseVersion = "1.4.3"
+val parts = baseVersion.split('.').map(String::toInt)
+require(parts.size == 3 && parts[0] in 0..209 && parts.drop(1).all { it in 0..99 })
+val versionBase = ((parts[0] * 100 + parts[1]) * 100 + parts[2]) * 1000
+val previewNumber = providers.gradleProperty("previewNumber").orElse("1").get().toInt()
+require(previewNumber in 1..998)
+
 android {
     namespace = "com.elewashy.nexa"
     compileSdk {
@@ -55,8 +68,9 @@ android {
         applicationId = "com.elewashy.nexa"
         minSdk = 26
         targetSdk = 37
-        versionCode = 14
-        versionName = "1.4.2"
+        versionCode = versionBase + 999
+        versionName = baseVersion
+        buildConfigField("String", "UPDATE_CHANNEL", "\"stable\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -72,8 +86,30 @@ android {
         }
     }
 
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("stable") {
+            dimension = "distribution"
+            buildConfigField("String", "UPDATE_CHANNEL", "\"stable\"")
+        }
+        create("prerelease") {
+            dimension = "distribution"
+            versionCode = versionBase + previewNumber
+            versionNameSuffix = "-beta.$previewNumber"
+            buildConfigField("String", "UPDATE_CHANNEL", "\"prerelease\"")
+        }
+        create("prereleaseStandalone") {
+            dimension = "distribution"
+            applicationIdSuffix = ".prerelease"
+            versionCode = versionBase + previewNumber
+            versionNameSuffix = "-beta.$previewNumber"
+            buildConfigField("String", "UPDATE_CHANNEL", "\"prerelease-standalone\"")
+        }
+    }
+
     buildTypes {
         debug {
+            applicationIdSuffix = ".debug"
             isMinifyEnabled = false
             isDebuggable = true
             versionNameSuffix = "-DEBUG"
@@ -141,9 +177,20 @@ android {
 }
 
 androidComponents {
+    beforeVariants(selector().withBuildType("debug")) { variant ->
+        variant.enable = variant.productFlavors.any { it.second == "stable" }
+    }
     onVariants(selector().withBuildType("release")) { variant ->
+        val suffix = when (variant.flavorName) {
+            "stable" -> ""
+            "prerelease" -> "-pre"
+            "prereleaseStandalone" -> "-pre-standalone"
+            else -> "-${variant.flavorName}"
+        }
         variant.outputs.forEach { output ->
-            output.outputFileName.set(output.versionName.map { "Nexa_V$it.apk" })
+            output.outputFileName.set(output.versionName.map { version ->
+                "Nexa_V$version$suffix.apk"
+            })
         }
     }
 }
@@ -260,7 +307,7 @@ if (generateLicenseMetadata) {
     extensions.configure<com.mikepenz.aboutlibraries.plugin.AboutLibrariesExtension> {
         export {
             outputFile = file("src/main/res/raw/aboutlibraries.json")
-            variant = "release"
+            variant = "stableRelease"
         }
 
         library {

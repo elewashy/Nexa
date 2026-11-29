@@ -1,15 +1,10 @@
 name: Release
-
 on:
-  release:
-    types:
-      - published
   push:
-    tags:
-      - v*
+    tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -17,60 +12,92 @@ concurrency:
 
 jobs:
   build:
-    name: Signed Android Release
     runs-on: ubuntu-latest
     timeout-minutes: 60
-
+    outputs:
+      preview: ${{ steps.channel.outputs.preview }}
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-
-      - name: Set up Android environment
-        uses: ./.github/actions/setup-android-env
-
-      - name: Validate changelog for app version
-        run: bash scripts/changelog-version.sh validate
-
-      - name: Prepare release notes from changelog
-        run: bash scripts/changelog-version.sh extract release-notes.md
-
-      - name: Prepare signing config
-        uses: ./.github/actions/prepare-signing
-        with:
-          signing-key: ${{ secrets.SIGNING_KEY }}
-          signing-key-alias: ${{ secrets.SIGNING_KEY_ALIAS }}
-          signing-key-password: ${{ secrets.SIGNING_KEY_PASSWORD }}
-          signing-store-password: ${{ secrets.SIGNING_STORE_PASSWORD }}
-
-      - name: Run unit tests and build signed release APK
-        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon --stacktrace
-
-      - name: Collect release APK
+      - id: channel
         run: |
-          mkdir -p release-artifacts
-          cp app/build/outputs/apk/release/*.apk release-artifacts/
-
-      - name: Generate SHA-256 checksums
+          mkdir release-artifacts
+          bash scripts/changelog-version.sh extract release-artifacts/notes.md
+          if [[ "$RELEASE_TAG" == *-beta.* ]]; then
+            echo 'preview=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'preview=false' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/setup-android-env
+      - name: Test and build signed APKs
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
         run: |
+          umask 077
+          export SIGNING_STORE_FILE="$RUNNER_TEMP/nexa-signing.jks"
+          trap 'rm -f "$SIGNING_STORE_FILE"' EXIT
+          printf '%s' "${SIGNING_KEY:?}" | base64 --decode > "$SIGNING_STORE_FILE"
+          unset SIGNING_KEY
+          tasks=(assembleStableRelease)
+          if [[ "$RELEASE_TAG" == *-beta.* ]]; then
+            tasks=(assemblePrereleaseRelease assemblePrereleaseStandaloneRelease "-PpreviewNumber=${RELEASE_TAG##*.}")
+          fi
+          ./gradlew testStableDebugUnitTest "${tasks[@]}" --no-configuration-cache --stacktrace
+      - name: Check package, version and production certificate
+        run: |
+          version=${RELEASE_TAG#v}
+          apk_root=app/build/outputs/apk
+          base=com.elewashy.nexa
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          # Public certificate fingerprint from the distributed v1.4.2 APK.
+          signer=475a64a5bba4d334fe72e7900d651c7ddff83e87f2fc5ffeeeac8757c31069c8
+          collect() {
+            local apk="$apk_root/$1/release/Nexa_V$version$2.apk"
+            "$tools/apksigner" verify --print-certs "$apk" | grep -F "certificate SHA-256 digest: $signer"
+            metadata=$("$tools/aapt2" dump badging "$apk")
+            grep -F "package: name='$3'" <<< "$metadata"
+            grep -F "versionName='$version'" <<< "$metadata"
+            cp "$apk" release-artifacts/
+          }
+          if [[ "$version" == *-beta.* ]]; then
+            collect prerelease -pre "$base"
+            collect prereleaseStandalone -pre-standalone "$base.prerelease"
+          else
+            collect stable '' "$base"
+          fi
           cd release-artifacts
-          for apk in *.apk; do
-            sha256sum "$apk" > "$apk.sha256"
-          done
-          sha256sum *.apk > checksums.txt
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v7
+          for apk in *.apk; do sha256sum "$apk" > "$apk.sha256"; done
+          cat ./*.sha256 > checksums.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: nexa-release-apk
-          path: release-artifacts/*
-          if-no-files-found: error
+          name: release
+          path: release-artifacts/
+          compression-level: 0
           retention-days: 14
 
-      - name: Upload GitHub release assets
-        uses: softprops/action-gh-release@v3
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          files: release-artifacts/*
-          body_path: release-notes.md
-          make_latest: true
+          name: release
+          path: release
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+        with:
+          files: |
+            release/*.apk
+            release/*.sha256
+            release/checksums.txt
+          fail_on_unmatched_files: true
+          body_path: release/notes.md
+          prerelease: ${{ needs.build.outputs.preview == 'true' }}
+          make_latest: ${{ needs.build.outputs.preview != 'true' }}

@@ -1,9 +1,12 @@
 package com.elewashy.nexa.feature.adblock.presentation.components
 
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.drop
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -12,11 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -40,7 +39,8 @@ fun ImportFilterListDialog(
     onResultHandled: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var url by rememberSaveable { mutableStateOf("") }
+    val urlState = rememberTextFieldState("")
+    val url = urlState.text.toString()
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
     LaunchedEffect(result) {
@@ -48,6 +48,9 @@ fun ImportFilterListDialog(
             onResultHandled()
             onDismiss()
         }
+    }
+    LaunchedEffect(urlState) {
+        snapshotFlow { urlState.text.toString() }.drop(1).collect { onResultHandled() }
     }
     val error = when (result) {
         FilterListRepository.ImportResult.InvalidUrl -> stringResource(R.string.adblock_import_invalid_url)
@@ -65,19 +68,15 @@ fun ImportFilterListDialog(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 OutlinedTextField(
-                    value = url,
-                    onValueChange = {
-                        url = it
-                        if (result != null) onResultHandled()
-                    },
+                    state = urlState,
                     label = { Text(stringResource(R.string.adblock_import_list_hint)) },
                     placeholder = { Text("https://") },
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     isError = error != null,
                     supportingText = error?.let { { Text(it) } },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Ltr),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    onKeyboardAction = { submit() },
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(focusRequester),

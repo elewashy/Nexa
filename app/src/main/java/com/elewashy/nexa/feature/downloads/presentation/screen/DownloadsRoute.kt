@@ -1,5 +1,9 @@
 package com.elewashy.nexa.feature.downloads.presentation.screen
 
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.runtime.key
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import com.elewashy.nexa.ui.components.common.truncateInput
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -15,8 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
@@ -231,17 +233,18 @@ private fun RenameDownloadDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var name by rememberSaveable(currentName) { mutableStateOf(currentName) }
+    val nameState = key(currentName) { rememberTextFieldState(currentName) }
+    val name = nameState.text.toString()
     val valid = name.isNotBlank() && name != currentName
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.rename_download)) },
         text = {
             OutlinedTextField(
-                value = name,
-                onValueChange = { name = it.limitCodePoints(MAX_DOWNLOAD_NAME_CODE_POINTS) },
+                state = nameState,
+                inputTransformation = truncateInput { it.limitCodePoints(MAX_DOWNLOAD_NAME_CODE_POINTS) },
                 label = { Text(stringResource(R.string.file_name)) },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
             )
         },
         confirmButton = {

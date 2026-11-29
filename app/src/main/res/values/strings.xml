@@ -232,7 +232,6 @@
     <string name="update_available">Update available</string>
     <string name="checking_for_updates">Checking for updates…</string>
     <string name="manual_update_check">Check for updates</string>
-    <string name="view_update">View update</string>
     <string name="changelog">Changelog</string>
 
     <!-- Update screen -->
@@ -258,6 +257,14 @@
     <string name="update_checking_manager_description">Automatically check for new versions when the app starts</string>
     <string name="show_update_dialog_on_launch">Show update message on launch</string>
     <string name="show_update_dialog_on_launch_description">Show a dialog when a new version is available</string>
+    <string name="include_prerelease_updates">Include pre-release updates</string>
+    <string name="include_prerelease_updates_description">Receive upcoming versions published as GitHub pre-releases</string>
+    <string name="choose_version">Choose a version</string>
+    <string name="debug_updates_disabled">Development build · update with Android Studio or adb</string>
+    <string name="prerelease_install_over_main">Install over the main app</string>
+    <string name="prerelease_install_over_main_description">Installs over the main app and keeps its data and settings</string>
+    <string name="prerelease_install_separately">Install as a separate app</string>
+    <string name="prerelease_install_separately_description">Keep pre-release data separate from the stable app</string>
 
     <!-- Relative time -->
     <string name="just_now">Just now</string>

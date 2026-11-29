@@ -130,6 +130,12 @@ interface AppPreferences {
     /** Updates [showUpdateDialogOnLaunch]. */
     suspend fun setShowUpdateDialogOnLaunch(enabled: Boolean)
 
+    /** Change whether update checks include pre-releases. */
+    suspend fun setIncludePreReleaseUpdates(enabled: Boolean)
+
+    /** Choose the target app for pre-release downloads. */
+    suspend fun setPreReleaseInstallationMode(mode: Int)
+
     /** Updates [videoDownloadButton]. */
     suspend fun setVideoDownloadButton(enabled: Boolean)
 

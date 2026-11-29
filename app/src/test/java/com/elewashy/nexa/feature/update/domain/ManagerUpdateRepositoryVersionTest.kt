@@ -37,6 +37,15 @@ class ManagerUpdateRepositoryVersionTest {
         assertTrue(compare("10.0.0", "9.0.0") > 0)
     }
 
+    @Test
+    fun `promotion orders previous stable, numbered betas and final release`() {
+        val versions = listOf("1.4.2", "1.4.3-beta.1", "1.4.3-beta.10", "1.4.3", "1.5.0-beta.1")
+        versions.zipWithNext().forEach { (older, newer) ->
+            assertTrue(compare(older, newer) < 0)
+            assertTrue(compare(newer, older) > 0)
+        }
+    }
+
     // ── Equal ───────────────────────────────────────────────────────────
 
     @Test

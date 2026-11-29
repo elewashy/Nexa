@@ -101,7 +101,7 @@ class DownloadEngine(
     }
 
     fun snapshotProgress(downloadId: Long, itemStatus: DownloadStatus): DownloadTask.ProgressSnapshot =
-        tasks[downloadId]?.snapshotProgress(itemStatus in setOf(DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED, DownloadStatus.FAILED))
+        tasks[downloadId]?.snapshotProgress(itemStatus in setOf(DownloadStatus.PENDING, DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED, DownloadStatus.FAILED))
             ?: DownloadTask.ProgressSnapshot(0, -1, emptyList())
 
     fun dropRestoredTasks() {

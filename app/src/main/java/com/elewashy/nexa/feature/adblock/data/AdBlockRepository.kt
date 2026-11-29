@@ -8,6 +8,7 @@ import androidx.core.app.NotificationCompat
 import com.elewashy.nexa.R
 import com.elewashy.nexa.core.common.ApplicationScope
 import com.elewashy.nexa.core.common.IoDispatcher
+import com.elewashy.nexa.core.notifications.postNotification
 import com.elewashy.nexa.core.notifications.NotificationChannels
 import com.elewashy.nexa.core.storage.AppPreferences
 import com.elewashy.nexa.feature.adblock.data.engine.CachingRegistrableDomainResolver
@@ -202,7 +203,7 @@ class AdBlockRepository @Inject constructor(
             notificationManager = notificationManager,
             id = NotificationChannels.ADBLOCK,
             name = context.getString(R.string.adblock_channel_name),
-            importance = NotificationChannels.IMPORTANCE_LOW,
+            importance = NotificationManager.IMPORTANCE_LOW,
             description = context.getString(R.string.adblock_channel_description),
             showBadge = false,
         )
@@ -489,12 +490,7 @@ class AdBlockRepository @Inject constructor(
             .setOnlyAlertOnce(true)
             .setTimeoutAfter(NOTIFICATION_TIMEOUT_MS)
             .build()
-        try {
-            notificationManager.notify(NOTIFICATION_ID, notification)
-        } catch (e: SecurityException) {
-            // POST_NOTIFICATIONS not granted: the update itself already succeeded.
-            Log.d(TAG, "Update notification not shown: ${e.message}")
-        }
+        notificationManager.postNotification(null, NOTIFICATION_ID, notification)
     }
 
     companion object {

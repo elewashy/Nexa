@@ -19,6 +19,10 @@ data class AppSettings(
     val languageTag: String? = null,
     val autoUpdateCheck: Boolean = true,
     val showUpdateDialogOnLaunch: Boolean = true,
+    /** Whether GitHub pre-release versions should be offered by the updater. */
+    val includePreReleaseUpdates: Boolean = false,
+    /** APK identity used when downloading a pre-release update. */
+    val preReleaseInstallationMode: Int = 0,
     val videoDownloadButton: Boolean = true,
     val browserNavigationBarPosition: Int = BrowserNavigationBarPosition.Bottom.storedValue,
     val selectedSearchEngine: Int = SearchEngine.DEFAULT.storedValue,
