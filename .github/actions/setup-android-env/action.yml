@@ -12,14 +12,23 @@ runs:
 
     - name: Set up Android SDK
       uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+      with:
+        # Hosted Ubuntu images include the SDK licenses. Use the Android CLI below for packages.
+        accept-android-sdk-licenses: false
+        packages: ''
 
     - name: Install Android SDK packages
       shell: bash
       run: |
-        packages=()
-        [[ -f "$ANDROID_HOME/platforms/android-37.2/android.jar" ]] || packages+=('platforms;android-37.2')
-        [[ -x "$ANDROID_HOME/build-tools/37.0.0/apksigner" ]] || packages+=('build-tools;37.0.0')
-        if (( ${#packages[@]} )); then sdkmanager --install "${packages[@]}"; fi
+        if [[ ! -f "$ANDROID_HOME/platforms/android-37.2/android.jar" ]]; then
+          android sdk install platforms/android-37.2
+        fi
+        if [[ ! -x "$ANDROID_HOME/build-tools/37.0.0/apksigner" ]]; then
+          android sdk install build-tools/37.0.0
+        fi
+        if [[ ! -x "$ANDROID_HOME/platform-tools/adb" ]]; then
+          android sdk install platform-tools
+        fi
 
     - name: Set up Gradle
       uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5

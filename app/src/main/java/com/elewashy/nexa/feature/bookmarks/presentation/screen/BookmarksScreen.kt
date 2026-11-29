@@ -1,5 +1,8 @@
 package com.elewashy.nexa.feature.bookmarks.presentation.screen
 
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import com.elewashy.nexa.ui.components.common.truncateInput
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -26,7 +29,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -930,8 +932,10 @@ private fun BookmarkEditDialog(
     onConfirm: (title: String, url: String, folderId: Long?) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var title by remember(item.id) { mutableStateOf(item.title) }
-    var url by remember(item.id) { mutableStateOf(item.url) }
+    val titleState = remember(item.id) { TextFieldState(item.title) }
+    val title = titleState.text.toString()
+    val urlState = remember(item.id) { TextFieldState(item.url) }
+    val url = urlState.text.toString()
     var folderId by remember(item.id) { mutableStateOf(item.folderId) }
     var folderMenuExpanded by remember { mutableStateOf(false) }
     val selectedFolder = folders.firstOrNull { it.id == folderId }
@@ -953,29 +957,27 @@ private fun BookmarkEditDialog(
                     style = MaterialTheme.typography.headlineSmall,
                 )
                 TextField(
-                    value = title,
-                    onValueChange = { title = it.limitBookmarkTitle() },
+                    state = titleState,
+                    inputTransformation = truncateInput { it.limitBookmarkTitle() },
                     modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
                     label = { Text(stringResource(R.string.title)) },
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     isError = error == BookmarkEditError.INVALID_INPUT,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Start),
                 )
                 TextField(
-                    value = url,
-                    onValueChange = { url = it.take(MAX_BOOKMARK_URL_LENGTH) },
+                    state = urlState,
+                    inputTransformation = truncateInput { it.take(MAX_BOOKMARK_URL_LENGTH) },
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                     label = { Text(stringResource(R.string.web_address)) },
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     isError = error != null,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Done,
                     ),
-                    keyboardActions = KeyboardActions(
-                        onDone = { if (canConfirm) onConfirm(title, url, folderId) },
-                    ),
+                    onKeyboardAction = { if (canConfirm) onConfirm(title, url, folderId) },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         textAlign = TextAlign.Start,
                         textDirection = TextDirection.Ltr,
@@ -1054,7 +1056,8 @@ private fun TitleDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var value by remember(initialValue) { mutableStateOf(initialValue) }
+    val valueState = remember(initialValue) { TextFieldState(initialValue) }
+    val value = valueState.text.toString()
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val canConfirm = value.isNotBlank()
@@ -1087,14 +1090,14 @@ private fun TitleDialog(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 TextField(
-                    value = value,
-                    onValueChange = { value = it.limitBookmarkTitle() },
+                    state = valueState,
+                    inputTransformation = truncateInput { it.limitBookmarkTitle() },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 28.dp)
                         .focusRequester(focusRequester),
                     label = { Text(stringResource(R.string.title)) },
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     colors = TextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent,
                         unfocusedContainerColor = Color.Transparent,
@@ -1102,7 +1105,7 @@ private fun TitleDialog(
                     ),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Start),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { confirm() }),
+                    onKeyboardAction = { confirm() },
                 )
                 Row(
                     modifier = Modifier

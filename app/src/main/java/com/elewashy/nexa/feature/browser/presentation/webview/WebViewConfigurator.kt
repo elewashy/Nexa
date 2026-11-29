@@ -25,6 +25,8 @@ object WebViewConfigurator {
      *  6. Mobile UX tweaks
      *  7. Scroll / overscroll behaviour
      */
+    // Web browsing requires page scripts. File and content access are disabled below.
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
     fun configure(webView: WebView, isPrivate: Boolean = false) {
         webView.settings.apply {
             // ── 1. Core ────────────────────────────────────────────

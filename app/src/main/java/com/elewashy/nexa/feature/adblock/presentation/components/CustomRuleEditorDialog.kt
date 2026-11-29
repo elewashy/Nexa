@@ -1,5 +1,7 @@
 package com.elewashy.nexa.feature.adblock.presentation.components
 
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -57,7 +59,8 @@ fun CustomRuleEditorDialog(
     onDismiss: () -> Unit,
 ) {
     val editing = initialRule != null
-    var text by rememberSaveable { mutableStateOf(initialRule.orEmpty()) }
+    val textState = rememberTextFieldState(initialRule.orEmpty())
+    val text = textState.text.toString()
     var intent by rememberSaveable { mutableStateOf(FilterRuleSyntax.Intent.Block) }
     val drafts = remember(text, intent) { if (text.isBlank()) emptyList() else preview(text, intent) }
     val focusRequester = remember { FocusRequester() }
@@ -76,12 +79,13 @@ fun CustomRuleEditorDialog(
                     IntentSelector(intent) { intent = it }
                 }
                 OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
+                    state = textState,
                     label = { Text(stringResource(R.string.adblock_rule_field)) },
                     supportingText = if (editing) null else ({ Text(stringResource(R.string.adblock_rule_field_supporting)) }),
-                    minLines = if (editing) 1 else 3,
-                    maxLines = if (editing) 4 else 8,
+                    lineLimits = TextFieldLineLimits.MultiLine(
+                        minHeightInLines = if (editing) 1 else 3,
+                        maxHeightInLines = if (editing) 4 else 8,
+                    ),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         fontFamily = FontFamily.Monospace,
                         textDirection = TextDirection.Ltr,

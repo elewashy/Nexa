@@ -232,7 +232,6 @@
     <string name="update_available">Update available</string>
     <string name="checking_for_updates">Checking for updates…</string>
     <string name="manual_update_check">Check for updates</string>
-    <string name="view_update">View update</string>
     <string name="changelog">Changelog</string>
 
     <!-- Update screen -->

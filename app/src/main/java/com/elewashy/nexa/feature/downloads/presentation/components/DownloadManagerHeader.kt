@@ -1,5 +1,8 @@
 package com.elewashy.nexa.feature.downloads.presentation.components
 
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import com.elewashy.nexa.ui.components.common.rememberSearchQueryState
+import com.elewashy.nexa.ui.components.common.truncateInput
 import android.os.StatFs
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,6 +65,7 @@ fun DownloadManagerHeader(
     onDeleteSelected: () -> Unit,
     onCloseClick: () -> Unit,
 ) {
+    val queryState = rememberSearchQueryState(query, onQueryChange)
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val totalStorage by produceState<Long?>(initialValue = null) {
@@ -152,8 +155,8 @@ fun DownloadManagerHeader(
 
             if (searchVisible && !isMultiSelectMode) {
                 TextField(
-                    value = query,
-                    onValueChange = { onQueryChange(it.limitCodePoints(MAX_QUERY_CODE_POINTS)) },
+                    state = queryState,
+                    inputTransformation = truncateInput { it.limitCodePoints(MAX_QUERY_CODE_POINTS) },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     placeholder = { Text(stringResource(R.string.search_downloads)) },
                     leadingIcon = { Icon(Search, contentDescription = null) },
@@ -166,7 +169,7 @@ fun DownloadManagerHeader(
                     } else {
                         null
                     },
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Start),
                     shape = RoundedCornerShape(28.dp),
                     colors = TextFieldDefaults.colors(
@@ -174,7 +177,7 @@ fun DownloadManagerHeader(
                         unfocusedIndicatorColor = Color.Transparent,
                     ),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                    onKeyboardAction = { keyboard?.hide() },
                 )
             }
         }

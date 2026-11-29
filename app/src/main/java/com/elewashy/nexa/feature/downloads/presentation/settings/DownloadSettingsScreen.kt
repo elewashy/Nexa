@@ -1,5 +1,8 @@
 package com.elewashy.nexa.feature.downloads.presentation.settings
 
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import com.elewashy.nexa.ui.components.common.truncateInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +28,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.rememberSliderState
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -158,8 +160,7 @@ private fun DownloadSettingsScreen(
                                     onCheckedChange = onVisualVideoPresentationChange,
                                 )
                                 DownloadSettingKey.ConcurrentDownloads -> ConcurrentDownloadsSetting(
-                                    value = concurrentDraft,
-                                    onValueChange = { concurrentDraft = it },
+                                    state = concurrentDraftState,
                                     onValueChangeFinished = { onConcurrentChange(concurrentDraft) },
                                 )
                                 DownloadSettingKey.SpeedLimit -> SettingsListItem(
@@ -305,9 +306,8 @@ private fun CustomSpeedLimitDialog(
     onBack: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var input by rememberSaveable {
-        mutableStateOf(selected.takeIf { it !in SPEED_LIMIT_OPTIONS }?.div(BYTES_PER_KIB)?.toString().orEmpty())
-    }
+    val inputState = rememberTextFieldState(selected.takeIf { it !in SPEED_LIMIT_OPTIONS }?.div(BYTES_PER_KIB)?.toString().orEmpty())
+    val input = inputState.text.toString()
     val parsed = DownloadSettingsDefaults.parseCustomSpeedLimit(input)
     val invalid = input.isNotBlank() && parsed == null
     val focusRequester = remember { FocusRequester() }
@@ -320,8 +320,8 @@ private fun CustomSpeedLimitDialog(
         title = { Text(stringResource(R.string.download_speed_custom_title)) },
         text = {
             OutlinedTextField(
-                value = input,
-                onValueChange = { input = it.take(MAX_CUSTOM_INPUT_CHARACTERS) },
+                state = inputState,
+                inputTransformation = truncateInput { it.take(MAX_CUSTOM_INPUT_CHARACTERS) },
                 label = { Text(stringResource(R.string.download_speed_custom_label)) },
                 supportingText = {
                     Text(
@@ -335,17 +335,17 @@ private fun CustomSpeedLimitDialog(
                     )
                 },
                 isError = invalid,
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Number,
                     imeAction = ImeAction.Done,
                 ),
-                keyboardActions = KeyboardActions(onDone = {
+                onKeyboardAction = {
                     parsed?.let {
                         focusManager.clearFocus()
                         onApply(it)
                     }
-                }),
+                },
                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             )
         },

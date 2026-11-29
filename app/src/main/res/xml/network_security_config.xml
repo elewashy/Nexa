@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
     <!-- Nexa is a browser, so users may intentionally open HTTP sites. Keep app-wide
          cleartext enabled for WebView navigation; security-sensitive app endpoints must
          still use HTTPS and validate their own metadata/content. -->
-    <base-config cleartextTrafficPermitted="true">
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

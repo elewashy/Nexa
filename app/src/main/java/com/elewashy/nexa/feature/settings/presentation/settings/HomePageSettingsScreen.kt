@@ -1,5 +1,7 @@
 package com.elewashy.nexa.feature.settings.presentation.settings
 
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -16,7 +18,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -120,8 +121,9 @@ internal fun HomePageSettingsContent(
         }
         val storedCustomUrl = (homePage as? HomePage.Custom)?.url
         var customSelected by rememberSaveable { mutableStateOf(homePage is HomePage.Custom) }
-        var input by rememberSaveable { mutableStateOf(storedCustomUrl.orEmpty()) }
-        var showInvalid by rememberSaveable { mutableStateOf(false) }
+        val inputState = rememberTextFieldState(storedCustomUrl.orEmpty())
+        val input = inputState.text.toString()
+        var showInvalid by rememberSaveable(input) { mutableStateOf(false) }
         val focusManager = LocalFocusManager.current
 
         fun saveCustom() {
@@ -130,7 +132,7 @@ internal fun HomePageSettingsContent(
                 showInvalid = true
                 return
             }
-            input = normalized
+            inputState.edit { replace(0, length, normalized) }
             showInvalid = false
             focusManager.clearFocus()
             onHomePageChange(HomePage.Custom(normalized))
@@ -196,17 +198,13 @@ internal fun HomePageSettingsContent(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         OutlinedTextField(
-                            value = input,
-                            onValueChange = {
-                                input = it
-                                showInvalid = false
-                            },
+                            state = inputState,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .semantics { if (showInvalid) error(errorText) },
                             label = { Text(stringResource(R.string.home_page_custom_label)) },
                             placeholder = { Text(stringResource(R.string.home_page_custom_placeholder)) },
-                            singleLine = true,
+                            lineLimits = TextFieldLineLimits.SingleLine,
                             isError = showInvalid,
                             supportingText = if (showInvalid) {
                                 { Text(errorText) }
@@ -218,7 +216,7 @@ internal fun HomePageSettingsContent(
                                 imeAction = ImeAction.Done,
                                 autoCorrectEnabled = false,
                             ),
-                            keyboardActions = KeyboardActions(onDone = { saveCustom() }),
+                            onKeyboardAction = { saveCustom() },
                         )
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             Button(
