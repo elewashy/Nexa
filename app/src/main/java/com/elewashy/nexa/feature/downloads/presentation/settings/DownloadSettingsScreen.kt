@@ -160,7 +160,8 @@ private fun DownloadSettingsScreen(
                                     onCheckedChange = onVisualVideoPresentationChange,
                                 )
                                 DownloadSettingKey.ConcurrentDownloads -> ConcurrentDownloadsSetting(
-                                    state = concurrentDraftState,
+                                    value = concurrentDraft,
+                                    onValueChange = { concurrentDraft = it },
                                     onValueChangeFinished = { onConcurrentChange(concurrentDraft) },
                                 )
                                 DownloadSettingKey.SpeedLimit -> SettingsListItem(
