@@ -237,10 +237,9 @@ fun OnboardingScreen(
                             AppearanceOptions(
                                 theme = state.theme,
                                 onOpenTheme = onOpenTheme,
-                                // Medium and larger windows use a navigation rail instead.
-                                navigationBarPosition = state.navigationBarPosition.takeUnless {
-                                    adaptive.useSideNavigation
-                                },
+                                // Medium and larger windows always use Chrome-style tabs.
+                                navigationBarPosition = state.navigationBarPosition
+                                    .takeIf { adaptive.isCompact },
                                 onOpenNavigationBarPosition = onOpenNavigationBarPosition,
                             )
                         },

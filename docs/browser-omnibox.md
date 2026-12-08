@@ -28,8 +28,8 @@ former action row. Tapping that URL opens the keyboard-aware Search layer with a
 current page immediately below it. That current-page row owns the Edit, Copy, and Share actions; Edit
 switches the same state-based field to `EditUrl` with the full current URL selected. This avoids two
 competing edit affordances in the toolbar. Back, close, successful navigation, and clear behavior have
-explicit state transitions. Expanded windows retain the side rail and open the same shared omnibox
-layer directly.
+explicit state transitions. Medium and expanded windows open the same shared omnibox layer directly
+from the address field of the tabbed chrome.
 
 On compact windows, users can persist a bottom or top toolbar position through Preferences DataStore.
 The bottom option retains the action row and address-preview transition. The top and bottom toolbar
@@ -37,8 +37,8 @@ rows use the same adaptive height and touch-target dimensions. The top option ke
 48dp address surface, New tab, tab count, and overflow in the browser row. Tapping its address surface
 opens empty Search directly, preserving the current-page row and its actions below. In the top layout's
 overflow, Back, Forward, Bookmark, and Share form the first action row; in the bottom layout they retain
-the established final-row placement. Medium and expanded windows continue to use the adaptive side
-rail, where moving a compact toolbar to the top would waste horizontal space.
+the established final-row placement. Medium and expanded windows keep those actions on the address row
+itself (see [browser-tabs.md](browser-tabs.md)), so their overflow menu carries only workspace entries.
 
 The layer uses logical start/end spacing, auto-mirrored directional icons, stable lazy list
 keys/content types, bounded adaptive width, and Material controls with at least 48dp targets.
@@ -61,13 +61,13 @@ navigation vectors use Android/Compose auto-mirroring.
 ## Progress behavior
 
 The page-load indicator is determinate and belongs to the browser toolbar edge: above a bottom toolbar,
-below a top toolbar, and above content beside the adaptive rail. It is created only by a main-frame
+and below a top toolbar or the tabbed chrome's address row. It is created only by a main-frame
 `onPageStarted`, ignores unsolicited or background-tab Chromium progress callbacks, advances
 monotonically in bounded 5% steps, and disappears on completion, failure, consumed navigation, or tab
 attachment. Zero-percent state is intentionally not rendered, avoiding an idle track that resembles a
 divider. Values animate briefly without retaining a previous page's percentage.
 
-Browser overflow uses the shared Material 3 menu implementation. Top and rail triggers use
+Browser overflow uses the shared Material 3 menu implementation. Top-row and tabbed-chrome triggers use
 `DropdownMenu` automatic placement; the bottom toolbar uses the official `DropdownMenuPopup` and its
 public `DropdownMenuPopupPositionProvider` extension point to align the popup's bottom edge directly
 to the trigger's top edge. This avoids the generic provider's 48dp window-edge fallback gap when the
@@ -75,10 +75,13 @@ anchor itself is in a bottom app bar. Material still owns popup focus, dismissal
 small provider owns only above-anchor edge alignment, safe horizontal clamping, RTL start/end, and
 the matching transform origin.
 
-Top and bottom address surfaces share one `BrowserAddressPill`. Both render the current site's actual
-`SiteFavicon` (including the process-only private favicon path), content-directed URL text, private
-colors, shape, size, and click semantics. Only label compaction differs between the top toolbar and
-the expanded bottom address preview.
+Every address surface shares one `BrowserAddressBar`: the compact top toolbar, the bottom bar's address
+preview, and the tabbed chrome's address row. All render the current site's actual `SiteFavicon`
+(including the process-only private favicon path), content-directed URL text, private colors, shape,
+size, and click semantics. Only label compaction differs, so the URL editor and the bottom address
+preview show the full address while the compact rows show host and path. The surface owns its own
+tonal container step plus a hairline border, so it never blends into the chrome around it in either
+theme or in private mode.
 
 Autocomplete is intentionally not represented by a linear progress line. Suggestions are incremental,
 cancellable, and failure-tolerant; a flashing indicator beneath the editable field interfered with

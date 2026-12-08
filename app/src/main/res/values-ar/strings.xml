@@ -41,6 +41,7 @@
     <string name="title">العنوان</string>
     <string name="new_tab">علامة تبويب جديدة</string>
     <string name="close_tab">إغلاق علامة التبويب</string>
+    <string name="close_tab_named">إغلاق %1$s</string>
     <string name="open_tab">فتح علامة التبويب</string>
     <string name="tabs_count_accessibility">علامات التبويب: %1$d</string>
     <string name="private_tabs">علامات تبويب للتصفح المتخفي</string>

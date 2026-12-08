@@ -14,7 +14,7 @@ Nexa is an open-source Android browser and download manager built with Kotlin an
 - Bookmarks with folders, ordering, search, and list or visual layouts
 - Browsing history with search and grouped, undoable deletion
 - Built-in ad blocking, safer URL handling, file uploads, and fullscreen media support
-- Adaptive Material 3 navigation for phones, tablets, foldables, Chromebooks, and large windows
+- Chrome-style tabs above the address row on tablets, foldables, Chromebooks, and large windows, with an adaptive bottom or top bar on phones
 - Resumable segmented downloads with notifications, automatic retry, concurrency controls, and optional speed limits
 - Media-gallery and tabbed-list download layouts, plus rename and share actions
 - Video extraction for supported YouTube, Facebook, Instagram, Threads, TikTok, and Twitter/X links

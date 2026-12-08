@@ -52,7 +52,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -65,7 +64,6 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -170,8 +168,8 @@ import com.elewashy.nexa.feature.tabs.domain.usecase.BackNavigation
 import com.elewashy.nexa.ui.components.navigation.BrowserNavBar
 import com.elewashy.nexa.ui.components.navigation.BrowserNavBarActions
 import com.elewashy.nexa.ui.components.navigation.BrowserTopNavBar
-import com.elewashy.nexa.ui.components.navigation.BrowserNavigationProgress
-import com.elewashy.nexa.ui.components.navigation.BrowserNavigationRail
+import com.elewashy.nexa.ui.components.navigation.BrowserDesktopNavBar
+import com.elewashy.nexa.ui.components.navigation.browserChromeContainerColor
 import com.elewashy.nexa.ui.components.navigation.BrowserOmniboxOverlay
 import com.elewashy.nexa.ui.adaptive.rememberAdaptiveLayoutInfo
 import com.elewashy.nexa.ui.navigation.AppNavDisplay
@@ -592,7 +590,7 @@ class MainActivity : AppCompatActivity() {
         val switchToTabAction = stringResource(R.string.switch_to_tab)
         val urlCopiedMessage = stringResource(R.string.url_copied)
         val adaptiveInfo = rememberAdaptiveLayoutInfo()
-        val useSideNavigation = adaptiveInfo.useSideNavigation
+        val useTabbedChrome = adaptiveInfo.useTabbedBrowserChrome
         val navigationBarPositionValue by appPreferences.browserNavigationBarPosition
             .collectAsStateWithLifecycle(
                 initialValue = BrowserNavigationBarPosition.Bottom.storedValue
@@ -814,6 +812,8 @@ class MainActivity : AppCompatActivity() {
             onOpenSearch = browserViewModel::openOmniboxSearch,
             onHome = ::navigateToHome,
             onTabs = ::openTabSwitcher,
+            onSelectTab = { tabId -> browserViewModel.switchTab(tabId) },
+            onCloseTab = browserViewModel::closeTab,
             onBack = ::goBack,
             onForward = ::goForward,
             onShare = ::shareCurrentPage,
@@ -869,29 +869,28 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        Box(modifier = modifier.fillMaxSize()) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                if (useSideNavigation && state.toolbarVisible) {
-                    BrowserNavigationRail(
-                        state = navigationState,
-                        actions = navBarActions,
-                    )
-                }
+        // The bottom bar only exists on compact windows; tablets and larger windows always use the
+        // Chrome-style tabbed chrome at the top, so snackbars and floating actions no longer sit
+        // above a bar there.
+        val bottomBarVisible = !useTabbedChrome &&
+            state.toolbarVisible &&
+            navigationBarPosition == BrowserNavigationBarPosition.Bottom
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                ) {
-                    if (useSideNavigation && state.toolbarVisible) {
-                        BrowserNavigationProgress(progressPercent = navigationState.progressPercent)
-                    }
-                    if (
-                        !useSideNavigation &&
-                        state.toolbarVisible &&
-                        navigationBarPosition == BrowserNavigationBarPosition.Top
-                    ) {
+        Box(modifier = modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+            ) {
+                if (state.toolbarVisible) {
+                    if (useTabbedChrome) {
+                        BrowserDesktopNavBar(
+                            state = navigationState,
+                            pageFavicon = activeTabId?.let(privateTabFavicons::get),
+                            actions = navBarActions,
+                            runtimeFaviconFor = privateTabFavicons::get,
+                        )
+                    } else if (navigationBarPosition == BrowserNavigationBarPosition.Top) {
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center,
@@ -904,126 +903,122 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
                     }
+                }
 
-                    // WebView consumes native touch events, so Compose nested scroll
-                    // cannot drive PullToRefreshBox. The gesture is bridged from
-                    // WebView while the official M3 Expressive LoadingIndicator is
-                    // rendered as the refresh affordance.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            // Active tab's WebView via AndroidView. The key swaps
-                            // the composition entry when the active tab changes;
-                            // retained WebViews live in the Activity's map.
-                            if (tabsRestored && activeTabId != null && !showTabSwitcher) {
-                                key(activeTabId, webViewGeneration.intValue) {
-                                    // A retained WebView already holds its live history. A WebView
-                                    // about to be created first reads the tab's stored navigation
-                                    // state off the main thread (one primary-key lookup).
-                                    val restoreSnapshot by produceState(
-                                        initialValue = if (webViews.containsKey(activeTabId)) {
-                                            SessionSnapshot.Retained
-                                        } else {
-                                            null
-                                        },
-                                    ) {
-                                        if (value == null) {
-                                            value = SessionSnapshot(
-                                                browserViewModel.tabSessionState(activeTabId)
-                                            )
-                                        }
-                                    }
-                                    val snapshot = restoreSnapshot
-                                    if (snapshot != null) {
-                                        var tabEntered by remember { mutableStateOf(false) }
-                                        LaunchedEffect(Unit) { tabEntered = true }
-                                        val tabContentAlpha by animateFloatAsState(
-                                            targetValue = if (tabEntered) 1f else 0f,
-                                            animationSpec = tween(180),
-                                            label = "activeTabContentAlpha",
-                                        )
-                                        WebViewContent(
-                                            tabId = activeTabId,
-                                            sessionState = snapshot.state,
-                                            isRefreshing = isRefreshing,
-                                            modifier = Modifier.graphicsLayer {
-                                                alpha = tabContentAlpha
-                                                translationY = (1f - tabContentAlpha) * 8.dp.toPx()
-                                            },
-                                            onPullDistanceChange = { pullDistancePx = it },
-                                            onPullRefresh = ::startBrowserRefresh,
-                                            onRefreshComplete = {
-                                                composableScope.launch {
-                                                    delay(BROWSER_REFRESH_MIN_VISIBLE_MS)
-                                                    isRefreshing = false
-                                                    pullDistancePx = 0f
-                                                }
-                                            },
-                                            onDownloadStarted = ::showDownloadSnackbar,
-                                            launchDownload = downloadPermissionGate::launch,
-                                            inputBlocked = mediaDownloadUrl != null,
+                // WebView consumes native touch events, so Compose nested scroll
+                // cannot drive PullToRefreshBox. The gesture is bridged from
+                // WebView while the official M3 Expressive LoadingIndicator is
+                // rendered as the refresh affordance.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        // Active tab's WebView via AndroidView. The key swaps
+                        // the composition entry when the active tab changes;
+                        // retained WebViews live in the Activity's map.
+                        if (tabsRestored && activeTabId != null && !showTabSwitcher) {
+                            key(activeTabId, webViewGeneration.intValue) {
+                                // A retained WebView already holds its live history. A WebView
+                                // about to be created first reads the tab's stored navigation
+                                // state off the main thread (one primary-key lookup).
+                                val restoreSnapshot by produceState(
+                                    initialValue = if (webViews.containsKey(activeTabId)) {
+                                        SessionSnapshot.Retained
+                                    } else {
+                                        null
+                                    },
+                                ) {
+                                    if (value == null) {
+                                        value = SessionSnapshot(
+                                            browserViewModel.tabSessionState(activeTabId)
                                         )
                                     }
                                 }
-                            }
-
-                            // Fullscreen video overlay (above WebView)
-                            AndroidView(
-                                factory = {
-                                    (customViewContainer.parent as? ViewGroup)?.removeView(customViewContainer)
-                                    customViewContainer
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-
-                            BrowserRefreshIndicator(
-                                isRefreshing = isRefreshing,
-                                pullDistancePx = pullDistancePx,
-                            )
-
-                            // Error page over the tab's failed navigation, replacing WebView's own.
-                            // It appears at once — fading in would show WebView's error document
-                            // through it — and fades out only after the next page has painted
-                            // underneath (see NexaWebViewClient.onPageCommitVisible).
-                            AnimatedContent(
-                                targetState = pageLoadError.takeUnless { showTabSwitcher },
-                                transitionSpec = { EnterTransition.None togetherWith fadeOut() },
-                                contentKey = { it != null },
-                                label = "browserErrorPage",
-                            ) { error ->
-                                if (error != null) {
-                                    BrowserErrorPage(
-                                        error = error,
-                                        canGoBack = canLeaveByBack,
-                                        isReloading = state.progress is ProgressState.Loading,
-                                        onAction = ::onErrorPageAction,
+                                val snapshot = restoreSnapshot
+                                if (snapshot != null) {
+                                    var tabEntered by remember { mutableStateOf(false) }
+                                    LaunchedEffect(Unit) { tabEntered = true }
+                                    val tabContentAlpha by animateFloatAsState(
+                                        targetValue = if (tabEntered) 1f else 0f,
+                                        animationSpec = tween(180),
+                                        label = "activeTabContentAlpha",
+                                    )
+                                    WebViewContent(
+                                        tabId = activeTabId,
+                                        sessionState = snapshot.state,
+                                        isRefreshing = isRefreshing,
+                                        modifier = Modifier.graphicsLayer {
+                                            alpha = tabContentAlpha
+                                            translationY = (1f - tabContentAlpha) * 8.dp.toPx()
+                                        },
+                                        onPullDistanceChange = { pullDistancePx = it },
+                                        onPullRefresh = ::startBrowserRefresh,
+                                        onRefreshComplete = {
+                                            composableScope.launch {
+                                                delay(BROWSER_REFRESH_MIN_VISIBLE_MS)
+                                                isRefreshing = false
+                                                pullDistancePx = 0f
+                                            }
+                                        },
+                                        onDownloadStarted = ::showDownloadSnackbar,
+                                        launchDownload = downloadPermissionGate::launch,
+                                        inputBlocked = mediaDownloadUrl != null,
                                     )
                                 }
                             }
                         }
-                    }
 
-                    // Compact windows retain the established bottom action bar.
-                    if (
-                        !useSideNavigation &&
-                        state.toolbarVisible &&
-                        navigationBarPosition == BrowserNavigationBarPosition.Bottom
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            BrowserNavBar(
-                                state = navigationState,
-                                pageFavicon = activeTabId?.let(privateTabFavicons::get),
-                                actions = navBarActions,
-                                onToggleAddressPreview = browserViewModel::toggleAddressPreview,
-                                onDismissAddressPreview = browserViewModel::dismissOmnibox,
-                            )
+                        // Fullscreen video overlay (above WebView)
+                        AndroidView(
+                            factory = {
+                                (customViewContainer.parent as? ViewGroup)?.removeView(customViewContainer)
+                                customViewContainer
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        BrowserRefreshIndicator(
+                            isRefreshing = isRefreshing,
+                            pullDistancePx = pullDistancePx,
+                        )
+
+                        // Error page over the tab's failed navigation, replacing WebView's own.
+                        // It appears at once — fading in would show WebView's error document
+                        // through it — and fades out only after the next page has painted
+                        // underneath (see NexaWebViewClient.onPageCommitVisible).
+                        AnimatedContent(
+                            targetState = pageLoadError.takeUnless { showTabSwitcher },
+                            transitionSpec = { EnterTransition.None togetherWith fadeOut() },
+                            contentKey = { it != null },
+                            label = "browserErrorPage",
+                        ) { error ->
+                            if (error != null) {
+                                BrowserErrorPage(
+                                    error = error,
+                                    canGoBack = canLeaveByBack,
+                                    isReloading = state.progress is ProgressState.Loading,
+                                    onAction = ::onErrorPageAction,
+                                )
+                            }
                         }
+                    }
+                }
+
+                // Compact windows retain the established bottom action bar.
+                if (bottomBarVisible) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        BrowserNavBar(
+                            state = navigationState,
+                            pageFavicon = activeTabId?.let(privateTabFavicons::get),
+                            actions = navBarActions,
+                            onToggleAddressPreview = browserViewModel::toggleAddressPreview,
+                            onDismissAddressPreview = browserViewModel::dismissOmnibox,
+                        )
                     }
                 }
             }
@@ -1048,11 +1043,7 @@ class MainActivity : AppCompatActivity() {
 
             BrowserSnackbarHost(
                 hostState = snackbarHostState,
-                bottomOffset = if (
-                    !useSideNavigation &&
-                    state.toolbarVisible &&
-                    navigationBarPosition == BrowserNavigationBarPosition.Bottom
-                ) {
+                bottomOffset = if (bottomBarVisible) {
                     BrowserDownloadSnackbarDefaults.BottomOffsetWithNavBar
                 } else {
                     BrowserDownloadSnackbarDefaults.EdgeMargin
@@ -1072,14 +1063,17 @@ class MainActivity : AppCompatActivity() {
                     onHide = ::hideDownloadButtonForPage,
                     modifier = Modifier.padding(
                         end = 16.dp,
-                        bottom = (if (!useSideNavigation && state.toolbarVisible) 76.dp else 16.dp) +
+                        bottom = (if (bottomBarVisible) 76.dp else 16.dp) +
                             if (snackbarHostState.currentSnackbarData != null) SNACKBAR_CLEARANCE else 0.dp,
                     ),
                 )
             }
 
             if (state.toolbarVisible) {
-                BrowserStatusBarScrim()
+                BrowserStatusBarScrim(
+                    isPrivate = navigationState.isPrivate,
+                    tabbedChrome = useTabbedChrome,
+                )
             }
 
             DownloadPermissionRationale(downloadPermissionGate)
@@ -1205,14 +1199,18 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /**
+     * Keeps the strip behind the status bar the same color as the chrome below it, so the top of
+     * the browser is one continuous surface in every theme and in private mode.
+     */
     @Composable
-    private fun BoxScope.BrowserStatusBarScrim() {
+    private fun BoxScope.BrowserStatusBarScrim(isPrivate: Boolean, tabbedChrome: Boolean) {
         Spacer(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .windowInsetsTopHeight(WindowInsets.statusBars)
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                .background(browserChromeContainerColor(isPrivate, tabbedChrome))
         )
     }
 

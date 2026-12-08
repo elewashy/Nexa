@@ -16,6 +16,47 @@ available outside a card drag. Each card's anchored Material menu provides Selec
 bookmark, Pin/Unpin, context-aware reorder/share, and Close actions. Selection mode uses Material checkboxes and
 the same shared selection app bar as Bookmarks; its overflow menu derives available actions from the selected tabs.
 
+## Tab strip on tablets and larger windows
+
+Medium and expanded windows (600dp and wider, in either orientation) render Chrome's desktop tab
+model instead of a side rail: a horizontal strip of the current mode's tabs above the address row.
+Compact windows keep the bottom or top bar and their tab counter, so the two layouts never compete
+for the same gesture. `AdaptiveLayoutInfo.useTabbedBrowserChrome` is the single breakpoint decision;
+`MainActivity` only chooses which chrome composable to draw.
+
+`BrowserDesktopNavBar` owns both rows and the progress line. Its tab strip is driven by
+`BrowserNavBarState.tabs`, a metadata-only `BrowserTabChip` projection of the workspace that the
+mapper already filters to the active browsing mode, mirroring the tab counter. Selecting a chip
+switches tabs through the same repository path as the overview; the close affordance closes that tab
+and lets the repository choose the next active tab. No strip entry materializes a WebView, and
+private entries read process-only favicons instead of the persistent cache.
+
+Tabs sit edge to edge, the way a desktop browser draws them, and share the strip while they fit.
+`browserTabStripLayoutFor` keeps them above `MIN_TAB_WIDTH` and scrolls past it, and stops them at
+`MAX_TAB_WIDTH` so a single tab never spans the window. The new-tab action sits outside the scrolling
+area, so a full strip never hides the way to open a tab. When the strip scrolls, the active tab is
+scrolled into view only if it is not already visible, so tapping a visible tab never moves the
+strip. Two adjacent inactive tabs are separated by a hairline, because they share one tone.
+
+Each tab is drawn with `chromeTabShape`: rounded top corners and a flare at each bottom corner that
+opens the side out to the full width of the tab, so the active tab reads as one continuous surface
+with the row of controls below it. The flare is narrower than it is tall, which gives the long,
+gradual Chrome sweep rather than a rounded foot. Both radii collapse on a tab too narrow or too
+short to hold them, so a squeezed strip never draws a self-intersecting path.
+
+### Two tones, not borders
+
+The tab strip reuses the tonal relationship a desktop browser relies on instead of outlining every
+control: `BrowserToolbarPalette.frame` paints the strip, and `container` paints both the active tab
+and the address row below it. The address field sits back up on `frame`, so it reads as a field
+without needing a hairline border, and the status-bar scrim uses `frame` too — the browser's top
+edge stays one continuous color in light, dark, dynamic, and fixed private colors. Because a wide
+window's chrome mirrors a desktop browser, the address row keeps home, back, forward, reload,
+bookmark, share, the tab overview, and the overflow menu one tap away instead of behind a menu.
+
+The compact toolbars keep the palette's `addressContainer` step and `addressBorder` hairline
+instead, where the address field shares a row with actions on both sides and needs the boundary.
+
 ## Architecture and lifetime
 
 `TabRepository` is the workspace source of truth. It exposes one immutable `TabWorkspaceState` `StateFlow`, so the

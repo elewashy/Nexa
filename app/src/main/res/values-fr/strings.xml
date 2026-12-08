@@ -41,6 +41,7 @@
     <string name="title">Titre</string>
     <string name="new_tab">Nouvel onglet</string>
     <string name="close_tab">Fermer l’onglet</string>
+    <string name="close_tab_named">Fermer %1$s</string>
     <string name="open_tab">Ouvrir l’onglet</string>
     <string name="tabs_count_accessibility">Onglets : %1$d</string>
     <string name="private_tabs">Onglets privés</string>

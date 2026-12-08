@@ -50,6 +50,8 @@ class BrowserNavBarLongPressTest {
         onOpenSearch = { calls += "openSearch" },
         onHome = { calls += "home" },
         onTabs = { calls += "tabs" },
+        onSelectTab = { calls += "selectTab" },
+        onCloseTab = { calls += "closeTab" },
         onBack = { calls += "back" },
         onForward = { calls += "forward" },
         onShare = { calls += "share" },

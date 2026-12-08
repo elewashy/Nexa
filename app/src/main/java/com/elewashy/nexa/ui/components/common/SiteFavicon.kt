@@ -17,6 +17,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -41,6 +43,9 @@ internal interface FaviconEntryPoint {
 /**
  * Shared favicon renderer with a non-jumping globe fallback. Ephemeral browsing contexts can pass
  * [runtimeBitmap] and disable [allowPersistentLookup] to avoid touching the shared favicon cache.
+ *
+ * [shape] and [containerColor] let a chrome surface place the favicon in its own well — the round
+ * well inside the wide-layout address field, for example — without changing the fallback policy.
  */
 @Composable
 fun SiteFavicon(
@@ -49,11 +54,13 @@ fun SiteFavicon(
     size: Dp = 24.dp,
     runtimeBitmap: Bitmap? = null,
     allowPersistentLookup: Boolean = true,
+    shape: Shape = MaterialTheme.shapes.small,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
 ) {
     val containerModifier = modifier
         .size(size)
-        .clip(MaterialTheme.shapes.small)
-        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+        .clip(shape)
+        .background(containerColor)
 
     if (runtimeBitmap != null && !runtimeBitmap.isRecycled) {
         Image(

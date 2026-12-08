@@ -8,12 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Added
 
+- **Browser:** Tablets and larger windows open Chrome-style tabs: a horizontal tab strip sits above the address row, with one tap to switch or close a tab and a new-tab action that stays reachable however many tabs are open. The active tab uses Chrome's silhouette and merges into the toolbar below it.
+- **Browser:** The wide-layout address row keeps home, back, forward, reload, bookmark, share, and the tab count one tap away instead of behind the overflow menu.
 - **Browser:** The long-press menu now covers both links and images with the actions a browser is expected to offer: open in a new tab, open in an incognito tab, copy the address, download, save, view, and share.
 - **Browser:** "Open in new tab" keeps the current browsing mode, opens the page behind the one you are reading, and offers a snackbar action to switch to it.
 
 ### Changed
 
 - **Browser:** The long-press menu is a centered panel instead of a bottom sheet, and it names the link or image it acts on.
+- **Browser:** The search bar no longer blends into the toolbar around it in light, dark, dynamic, or private colors: on phones it sits on its own tonal surface with a hairline border, and on wider windows it is a rounded field one tonal step above the toolbar.
+- **Browser:** The navigation rail on medium and expanded windows is gone; those windows use the tab strip instead, and the status bar above the chrome is painted in the same color as the chrome.
+- **Browser:** All browser chrome surfaces now share one set of primitives (palette, dimensions, action buttons, overflow menu, address field) instead of duplicating them per layout.
 
 ## [1.4.3] - 2026-11-29
 

@@ -42,10 +42,10 @@ data class AdaptiveLayoutInfo(
     val widthClass: WindowWidthSizeClass get() = windowSizeClass.widthSizeClass
     val heightClass: WindowHeightSizeClass get() = windowSizeClass.heightSizeClass
     /**
-     * Material 3 navigation-suite default: compact widths use a bottom bar,
-     * medium and expanded widths use a side rail.
+     * Browser chrome follows the width class, not the orientation: compact windows keep the
+     * phone toolbar, while medium and wider windows get Chrome-style tabs above the address row.
      */
-    val useSideNavigation: Boolean = !isCompact
+    val useTabbedBrowserChrome: Boolean = !isCompact
     val useTwoPane: Boolean = isExpanded && widthDp >= 900
 }
 

@@ -4,6 +4,7 @@ import com.elewashy.nexa.core.util.SafeUrls.isSafeLoadableUrl
 import com.elewashy.nexa.feature.tabs.domain.model.BrowsingMode
 import com.elewashy.nexa.feature.tabs.domain.model.TabWorkspaceState
 import com.elewashy.nexa.ui.components.navigation.BrowserNavBarState
+import com.elewashy.nexa.ui.components.navigation.BrowserTabChip
 
 internal fun BrowserUiState.toNavBarState(
     addressPreviewVisible: Boolean,
@@ -31,5 +32,17 @@ internal fun BrowserUiState.toNavBarState(
         isPrivate = activeMode == BrowsingMode.Private,
         canBookmarkCurrentPage = isSafeLoadableUrl(topSearchBarText),
         isCurrentPageBookmarked = isCurrentPageBookmarked,
+        // The tab strip mirrors the tab counter: only tabs of the mode on screen.
+        tabs = workspace.tabs
+            .filter { it.browsingMode == activeMode }
+            .map { tab ->
+                BrowserTabChip(
+                    id = tab.id,
+                    title = tab.title,
+                    url = tab.url,
+                    isPrivate = tab.isPrivate,
+                )
+            },
+        activeTabId = workspace.activeTabId,
     )
 }
