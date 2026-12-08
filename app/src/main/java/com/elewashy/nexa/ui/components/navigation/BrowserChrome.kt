@@ -395,6 +395,12 @@ internal fun MoreOptionsAction(
                 state.currentUrl?.let(actions.onShare)
             },
             onNewTabClick = { menuExpanded = false; actions.onNewTab() },
+            onNewPrivateTabClick = actions.onNewPrivateTab?.let { onNewPrivateTab ->
+                {
+                    menuExpanded = false
+                    onNewPrivateTab()
+                }
+            },
             onBookmarksClick = { menuExpanded = false; actions.onBookmarks() },
             onToggleBookmarkClick = { menuExpanded = false; actions.onToggleBookmark() },
             onDownloadsClick = { menuExpanded = false; actions.onDownloads() },
@@ -418,6 +424,7 @@ internal fun BrowserMoreOptionsMenu(
     onForwardClick: () -> Unit,
     onShareClick: () -> Unit,
     onNewTabClick: () -> Unit,
+    onNewPrivateTabClick: (() -> Unit)?,
     onBookmarksClick: () -> Unit,
     onToggleBookmarkClick: () -> Unit,
     onDownloadsClick: () -> Unit,
@@ -451,6 +458,13 @@ internal fun BrowserMoreOptionsMenu(
             leadingIcon = { Icon(Add, contentDescription = null) },
             onClick = onNewTabClick,
         )
+        if (onNewPrivateTabClick != null) {
+            AppOverflowMenuItem(
+                text = stringResource(R.string.new_private_tab),
+                leadingIcon = { Icon(Incognito, contentDescription = null) },
+                onClick = onNewPrivateTabClick,
+            )
+        }
         AppOverflowMenuItem(
             text = stringResource(R.string.bookmarks),
             leadingIcon = { Icon(BookmarkBorder, contentDescription = null) },

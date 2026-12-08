@@ -8,6 +8,7 @@ import com.elewashy.nexa.feature.browser.data.image.DataUrlImage
 import com.elewashy.nexa.feature.tabs.domain.model.BrowsingMode
 import com.elewashy.nexa.ui.icons.Add
 import com.elewashy.nexa.ui.icons.Download
+import com.elewashy.nexa.ui.icons.Incognito
 import com.elewashy.nexa.ui.icons.Image as ImageIcon
 import com.elewashy.nexa.ui.icons.Link
 import com.elewashy.nexa.ui.icons.Save
@@ -19,7 +20,7 @@ enum class ContextMenuAction(
     val icon: ImageVector,
 ) {
     OPEN_IN_NEW_TAB(R.string.context_menu_open_in_new_tab, Add),
-    OPEN_IN_INCOGNITO_TAB(R.string.context_menu_open_in_incognito_tab, Add),
+    OPEN_IN_INCOGNITO_TAB(R.string.context_menu_open_in_incognito_tab, Incognito),
     COPY_LINK_ADDRESS(R.string.context_menu_copy_link_address, Link),
     DOWNLOAD_LINK(R.string.context_menu_download_link, Download),
     VIEW_IMAGE(R.string.view_image, ImageIcon),
