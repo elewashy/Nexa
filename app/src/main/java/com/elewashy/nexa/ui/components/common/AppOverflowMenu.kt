@@ -2,20 +2,17 @@ package com.elewashy.nexa.ui.components.common
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.DropdownMenuPopupPositionProvider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,18 +95,18 @@ fun AppOverflowMenuItem(
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
 ) {
-    DropdownMenuItem(
-        text = { Text(text) },
-        onClick = onClick,
+    // The same row the long-press menu renders, so both menus stay pixel-identical.
+    AppMenuItemRow(
+        item = AppMenuItem(
+            text = text,
+            onClick = onClick,
+            enabled = enabled,
+            leadingContent = leadingIcon,
+            trailingContent = trailingIcon,
+        ),
         modifier = modifier,
-        enabled = enabled,
-        leadingIcon = leadingIcon,
-        trailingIcon = trailingIcon,
-        contentPadding = OverflowMenuItemPadding,
     )
 }
-
-private val OverflowMenuItemPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp)
 
 /** Bottom-toolbar-only provider: flush above the anchor and near the logical screen edge. */
 @OptIn(ExperimentalMaterial3Api::class)

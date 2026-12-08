@@ -164,6 +164,59 @@ class TabRepositoryTest {
     }
 
     @Test
+    fun `newTab without activate keeps the current tab in front`() = runTest {
+        repository = newRepository()
+        repository.restore()
+        val homeId = repository.workspace.value.activeTabId
+
+        val newId = repository.newTab("https://later.example/", activate = false)
+
+        assertNotNull(newId)
+        val tabs = repository.workspace.value.tabs
+        assertEquals(listOf(homeId, newId), tabs.map { it.id })
+        assertEquals(homeId, repository.workspace.value.activeTabId)
+        assertFalse(tabs.single { it.id == newId }.isActive)
+        assertTrue(tabs.single { it.id == homeId }.isActive)
+        assertTrue(dao.byPosition().single { it.id == homeId }.isActive)
+        assertFalse(dao.byPosition().single { it.id == newId }.isActive)
+    }
+
+    @Test
+    fun `a background tab records its opener and switching to it works`() = runTest {
+        repository = newRepository()
+        repository.restore()
+        val homeId = repository.workspace.value.activeTabId!!
+
+        val newId = repository.newTab(
+            "https://later.example/",
+            openerTabId = homeId,
+            activate = false,
+        )!!
+
+        assertEquals(homeId, repository.workspace.value.openerOf(newId)?.id)
+        repository.switchTo(newId)
+        assertEquals(newId, repository.workspace.value.activeTabId)
+        assertTrue(repository.workspace.value.tabs.single { it.id == newId }.isActive)
+    }
+
+    @Test
+    fun `a background private tab leaves the current private tab active`() = runTest {
+        repository = newRepository()
+        repository.restore()
+        val first = repository.newTab("https://one.example/", BrowsingMode.Private)!!
+
+        val second = repository.newTab(
+            "https://two.example/",
+            BrowsingMode.Private,
+            activate = false,
+        )!!
+
+        assertEquals(first, repository.workspace.value.activeTabId)
+        assertTrue(repository.workspace.value.tabs.single { it.id == second }.isPrivate)
+        assertFalse(repository.workspace.value.tabs.single { it.id == second }.isActive)
+    }
+
+    @Test
     fun `newTab sanitizes unsafe urls to home`() = runTest {
         repository = newRepository()
         repository.restore()

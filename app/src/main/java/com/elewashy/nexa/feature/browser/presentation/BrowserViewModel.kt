@@ -230,6 +230,13 @@ class BrowserViewModel @Inject constructor(
     private val _tabLimitEvent = Channel<Unit>(Channel.CONFLATED)
     val tabLimitEvent = _tabLimitEvent.receiveAsFlow()
 
+    /**
+     * A tab opened in the background, so the UI can offer to switch to it. CONFLATED: the most
+     * recent one is the only one worth surfacing.
+     */
+    private val _backgroundTabEvent = Channel<TabItem>(Channel.CONFLATED)
+    val backgroundTabEvent = _backgroundTabEvent.receiveAsFlow()
+
     /** Preserves the user's release order when another drag starts before Room acknowledges one. */
     private val tabReorderCommands = Channel<Pair<Long, Int>>(Channel.UNLIMITED)
 
@@ -539,8 +546,31 @@ class BrowserViewModel @Inject constructor(
     private fun createTab(mode: BrowsingMode) = viewModelScope.launch {
         // Read the persisted choice directly so a tab opened right after a cold
         // start never falls back to the default before the StateFlow loads.
-        val id = tabRepository.newTab(resolveHomePage(), mode)
-        if (id == null) _tabLimitEvent.trySend(Unit)
+        announce(tabRepository.newTab(resolveHomePage(), mode), isShown = true)
+    }
+
+    /**
+     * Opens [url] from a long-press action in a new tab of [mode].
+     *
+     * A new tab that keeps the current browsing mode opens in the background — a link whose only
+     * purpose is to be read later must not cost the page the user is on — while a tab that changes
+     * mode (a normal page asking for incognito, or the reverse) takes focus, because the user
+     * asked for a different context and would otherwise keep reading in the old one. The opener is
+     * the active tab, so Back from the new tab returns to the page that linked it.
+     */
+    fun openLinkInNewTab(url: String, mode: BrowsingMode) {
+        val workspace = tabRepository.workspace.value
+        val opener = workspace.activeTab ?: return
+        val activate = opener.browsingMode != mode
+        viewModelScope.launch {
+            val id = tabRepository.newTab(
+                url = url,
+                mode = mode,
+                openerTabId = opener.id,
+                activate = activate,
+            )
+            announce(id, isShown = activate)
+        }
     }
 
     /**
@@ -553,6 +583,20 @@ class BrowserViewModel @Inject constructor(
         viewModelScope.launch {
             if (tabRepository.newTab(url, mode, openerTabId) == null) _tabLimitEvent.trySend(Unit)
         }
+    }
+
+    /**
+     * Reports the outcome of opening a tab: the cap that refused it, or — for a tab that opened
+     * behind the current one — the chance to switch to it.
+     */
+    private fun announce(tabId: Long?, isShown: Boolean) {
+        if (tabId == null) {
+            _tabLimitEvent.trySend(Unit)
+            return
+        }
+        if (isShown) return
+        val tab = tabRepository.workspace.value.tabs.firstOrNull { it.id == tabId } ?: return
+        _backgroundTabEvent.trySend(tab)
     }
 
     /** Undo of a tab close: restores the tab, its position, pin state, opener, and history. */

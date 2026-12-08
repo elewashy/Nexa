@@ -147,6 +147,7 @@ class TabRepositoryImpl @Inject constructor(
         url: String,
         mode: BrowsingMode,
         openerTabId: Long?,
+        activate: Boolean,
     ): Long? = mutex.withLock {
         if (_workspace.value.tabs.size >= TabRepository.MAX_TABS) return null
         val now = System.currentTimeMillis()
@@ -159,28 +160,30 @@ class TabRepositoryImpl @Inject constructor(
                 url = safeUrl,
                 title = "",
                 position = privateTabs.size,
-                isActive = true,
+                isActive = activate,
                 createdAt = now,
                 lastAccessedAt = now,
                 browsingMode = BrowsingMode.Private,
                 openerTabId = opener,
             )).canonicalized()
-            publishStateLocked(activeTabId = id)
+            // A background tab must not move the pointer, so keep whichever tab is in front.
+            publishStateLocked(activeTabId = if (activate) id else _workspace.value.activeTabId)
             return id
         }
 
         val position = dao.count()
-        val id = dao.insertAndActivate(
-            TabEntity(
-                url = safeUrl,
-                position = position,
-                isActive = true,
-                createdAt = now,
-                lastAccessedAt = now,
-                openerTabId = opener,
-            )
+        val entity = TabEntity(
+            url = safeUrl,
+            position = position,
+            isActive = activate,
+            createdAt = now,
+            lastAccessedAt = now,
+            openerTabId = opener,
         )
-        refreshStateLocked(activeTabId = id)
+        // A background tab must not steal the active pointer, so it is inserted as-is and the
+        // pointer is left to whichever tab the user is still reading.
+        val id = if (activate) dao.insertAndActivate(entity) else dao.insert(entity)
+        refreshStateLocked(activeTabId = if (activate) id else _workspace.value.activeTabId)
         id
     }
 

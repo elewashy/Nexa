@@ -28,16 +28,17 @@ interface TabRepository {
     suspend fun restore()
 
     /**
-     * Appends a new tab at [url], makes it active, and returns its id.
-     * Returns null when [MAX_TABS] is reached.
+     * Appends a new tab at [url] and returns its id, or null when [MAX_TABS] is reached.
      *
      * [openerTabId] records the tab whose page opened this one; it is ignored unless it names a
-     * live tab in the same [mode].
+     * live tab in the same [mode]. [activate] false leaves the current tab in front, for a link
+     * the user asked to keep for later.
      */
     suspend fun newTab(
         url: String,
         mode: BrowsingMode = BrowsingMode.Normal,
         openerTabId: Long? = null,
+        activate: Boolean = true,
     ): Long?
 
     /**

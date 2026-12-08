@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Browser:** The long-press menu now covers both links and images with the actions a browser is expected to offer: open in a new tab, open in an incognito tab, copy the address, download, save, view, and share.
+- **Browser:** "Open in new tab" keeps the current browsing mode, opens the page behind the one you are reading, and offers a snackbar action to switch to it.
+
+### Changed
+
+- **Browser:** The long-press menu is a centered panel instead of a bottom sheet, and it names the link or image it acts on.
+
 ## [1.4.3] - 2026-11-29
 
 ### Added

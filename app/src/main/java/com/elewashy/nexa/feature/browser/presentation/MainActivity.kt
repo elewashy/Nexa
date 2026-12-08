@@ -125,7 +125,13 @@ import com.elewashy.nexa.ui.components.navigation.BrowserSiteAdBlockState
 import com.elewashy.nexa.feature.browser.presentation.error.BrowserErrorPage
 import com.elewashy.nexa.feature.browser.presentation.error.ErrorPageAction
 import com.elewashy.nexa.feature.browser.presentation.webview.BlockedPageRenderer
-import com.elewashy.nexa.feature.browser.presentation.webview.ContextMenuHandler
+import com.elewashy.nexa.feature.browser.presentation.components.InlineImagePreviewDialog
+import com.elewashy.nexa.feature.browser.presentation.contextmenu.BrowserContextMenu
+import com.elewashy.nexa.feature.browser.presentation.contextmenu.BrowserContextMenuState
+import com.elewashy.nexa.feature.browser.presentation.contextmenu.ContextMenuAction
+import com.elewashy.nexa.feature.browser.presentation.contextmenu.ContextMenuCommand
+import com.elewashy.nexa.feature.browser.presentation.contextmenu.ContextMenuHandler
+import com.elewashy.nexa.feature.browser.presentation.contextmenu.LongPressHandling
 import com.elewashy.nexa.feature.browser.presentation.webview.DownloadHandler
 import com.elewashy.nexa.feature.browser.presentation.webview.NexaWebChromeClient
 import com.elewashy.nexa.feature.browser.presentation.webview.StartedDownload
@@ -140,13 +146,9 @@ import com.elewashy.nexa.feature.browser.domain.usecase.SaveInlineImageUseCase
 import com.elewashy.nexa.feature.browser.presentation.webview.WebViewConfigurator
 import com.elewashy.nexa.feature.browser.presentation.webview.WebViewSessionState
 import com.elewashy.nexa.feature.browser.presentation.webview.PullToRefreshGesture
-import com.elewashy.nexa.feature.browser.presentation.webview.ContextMenuResult
-import com.elewashy.nexa.feature.browser.presentation.screen.ContextMenuAction
-import com.elewashy.nexa.feature.browser.presentation.screen.Base64ImageDialog
 import com.elewashy.nexa.feature.browser.data.favicon.FaviconRepository
 import com.elewashy.nexa.feature.browser.presentation.screen.BrowserDownloadSnackbarDefaults
 import com.elewashy.nexa.feature.browser.presentation.screen.BrowserSnackbarHost
-import com.elewashy.nexa.feature.browser.presentation.screen.ContextMenuScreen
 import com.elewashy.nexa.feature.browser.presentation.screen.TabSwitcherSheet
 import com.elewashy.nexa.feature.downloads.data.DownloadRepository
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
@@ -295,9 +297,15 @@ class MainActivity : AppCompatActivity() {
      */
     private var requestedRoute by mutableStateOf<AppRoute?>(null)
 
-    // ========== Context menu Compose state ==========
+    // ========== Long-press menu ==========
 
-    private val contextMenuActions = mutableStateOf<List<ContextMenuAction>>(emptyList())
+    /**
+     * The long-press menu's state. Activity-scoped, not composition-scoped: a WebView outlives the
+     * composition entry that hosts it, and an action tap must dispatch against the tab it was
+     * opened for even if the page changed a frame later.
+     */
+    private val contextMenu = BrowserContextMenuState()
+    private val contextMenuHandler = ContextMenuHandler()
 
     // ========== Injected ==========
 
@@ -549,7 +557,7 @@ class MainActivity : AppCompatActivity() {
                 // screen. Pause the attached renderer at the route boundary so hidden pages cannot
                 // continue media, JavaScript, rendering, or network-driven UI work.
                 attachedWebView()?.onPause()
-                contextMenuActions.value = emptyList()
+                contextMenu.dismiss()
             }
         }
         val state by browserViewModel.uiState.collectAsStateWithLifecycle()
@@ -580,6 +588,8 @@ class MainActivity : AppCompatActivity() {
         val bookmarkAddedMessage = stringResource(R.string.bookmark_added)
         val bookmarkRemovedMessage = stringResource(R.string.bookmark_removed)
         val tabLimitMessage = stringResource(R.string.tab_limit_reached)
+        val tabOpenedMessage = stringResource(R.string.context_menu_tab_opened)
+        val switchToTabAction = stringResource(R.string.switch_to_tab)
         val urlCopiedMessage = stringResource(R.string.url_copied)
         val adaptiveInfo = rememberAdaptiveLayoutInfo()
         val useSideNavigation = adaptiveInfo.useSideNavigation
@@ -635,6 +645,20 @@ class MainActivity : AppCompatActivity() {
         LaunchedEffect(Unit) {
             browserViewModel.tabLimitEvent.collect {
                 snackbarHostState.showSnackbar(tabLimitMessage)
+            }
+        }
+        // A link opened in the background says so, and offers the jump the user declined to make
+        // implicitly: the page they were reading keeps its place until they ask for the other one.
+        LaunchedEffect(Unit) {
+            browserViewModel.backgroundTabEvent.collect { tab ->
+                val result = snackbarHostState.showSnackbar(
+                    message = tabOpenedMessage,
+                    actionLabel = switchToTabAction,
+                    duration = SnackbarDuration.Short,
+                )
+                if (result == SnackbarResult.ActionPerformed) {
+                    browserViewModel.switchTab(tab.id)
+                }
             }
         }
 
@@ -938,12 +962,8 @@ class MainActivity : AppCompatActivity() {
                                                     pullDistancePx = 0f
                                                 }
                                             },
-                                            onShowMessage = { message ->
-                                                composableScope.launch { snackbarHostState.showSnackbar(message) }
-                                            },
                                             onDownloadStarted = ::showDownloadSnackbar,
                                             launchDownload = downloadPermissionGate::launch,
-                                            onShowBase64Image = { imageDialogDataUrl = it },
                                             inputBlocked = mediaDownloadUrl != null,
                                         )
                                     }
@@ -1079,9 +1099,27 @@ class MainActivity : AppCompatActivity() {
             }
 
             imageDialogDataUrl?.let { dataUrl ->
-                Base64ImageDialog(
+                InlineImagePreviewDialog(
                     dataUrl = dataUrl,
                     onDismiss = { imageDialogDataUrl = null },
+                )
+            }
+
+            if (contextMenu.isVisible) {
+                BrowserContextMenu(
+                    state = contextMenu,
+                    onAction = { action ->
+                        onContextMenuAction(
+                            action = action,
+                            onShowMessage = { message ->
+                                composableScope.launch { snackbarHostState.showSnackbar(message) }
+                            },
+                            onDownloadStarted = ::showDownloadSnackbar,
+                            launchDownload = downloadPermissionGate::launch,
+                            onShowInlineImage = { imageDialogDataUrl = it },
+                        )
+                    },
+                    onDismiss = contextMenu::dismiss,
                 )
             }
 
@@ -1239,6 +1277,76 @@ class MainActivity : AppCompatActivity() {
         super.onLowMemory()
     }
 
+    // ========== Long-press menu ==========
+
+    /**
+     * Opens the long-press menu for [webView], in the browsing mode of the tab that owns it.
+     *
+     * Returns true when the menu handled the gesture. A hit this menu does not own (an editable
+     * field, blank space) returns false so the WebView's own handling runs instead.
+     */
+    private fun openContextMenu(webView: WebView): Boolean {
+        val mode = tabItem(tabIdOf(webView))?.browsingMode ?: return false
+        val handling = contextMenuHandler.begin(webView) { probeId, link ->
+            contextMenu.settleProbe(probeId, link)
+        }
+        return when (handling) {
+            LongPressHandling.NotHandled -> false
+            is LongPressHandling.Handled -> {
+                contextMenu.show(
+                    probeId = handling.probeId,
+                    target = handling.target,
+                    mode = mode,
+                    privateBrowsingAvailable = privateWebViewProfile.isSupported,
+                )
+                true
+            }
+        }
+    }
+
+    /**
+     * Dispatches [action] against the open menu, then closes it.
+     *
+     * The target and the browsing mode are read before the menu is dismissed: they describe what
+     * the user aimed at, and must survive the click that closes the menu.
+     */
+    private fun onContextMenuAction(
+        action: ContextMenuAction,
+        onShowMessage: (String) -> Unit,
+        onDownloadStarted: (StartedDownload) -> Unit,
+        launchDownload: (download: () -> Unit) -> Unit,
+        onShowInlineImage: (String) -> Unit,
+    ) {
+        val target = contextMenu.target ?: return
+        val command = attachedWebView()?.let { webView ->
+            contextMenuHandler.startAction(
+                context = this,
+                action = action,
+                target = target,
+                mode = contextMenu.mode,
+                webView = webView,
+                onDownloadStarted = onDownloadStarted,
+                launchDownload = launchDownload,
+            )
+        } ?: ContextMenuCommand.None
+        contextMenu.dismiss()
+
+        when (command) {
+            ContextMenuCommand.None -> Unit
+            is ContextMenuCommand.OpenTab ->
+                browserViewModel.openLinkInNewTab(command.url, command.mode)
+            is ContextMenuCommand.CopyText -> {
+                copyText(command.text)
+                onShowMessage(getString(command.confirmationRes))
+            }
+            is ContextMenuCommand.ShowInlineImage -> onShowInlineImage(command.dataUrl)
+            is ContextMenuCommand.SaveInlineImage ->
+                saveInlineImageToGallery(command.dataUrl, onShowMessage)
+            is ContextMenuCommand.ShareInlineImage ->
+                shareInlineImage(command.dataUrl, onShowMessage)
+        }
+    }
+
     // ========== Inline (data: URL) images ==========
 
     /** Saves a page's inline image in the background, then reports the outcome. */
@@ -1279,10 +1387,8 @@ class MainActivity : AppCompatActivity() {
         onPullDistanceChange: (Float) -> Unit,
         onPullRefresh: () -> Unit,
         onRefreshComplete: () -> Unit,
-        onShowMessage: (String) -> Unit,
         onDownloadStarted: (StartedDownload) -> Unit,
         launchDownload: (download: () -> Unit) -> Unit,
-        onShowBase64Image: (String) -> Unit,
         inputBlocked: Boolean,
     ) {
         val currentIsRefreshing by rememberUpdatedState(isRefreshing)
@@ -1337,36 +1443,6 @@ class MainActivity : AppCompatActivity() {
             },
         )
 
-        // ── Context menu as a pure Compose ModalBottomSheet ──────
-        val currentActions by contextMenuActions
-        if (currentActions.isNotEmpty()) {
-            ContextMenuScreen(
-                actions = currentActions,
-                onAction = { action ->
-                    contextMenuActions.value = emptyList()
-                    val wv = attachedWebView() ?: return@ContextMenuScreen
-                    ContextMenuHandler.onActionSelected(
-                        action = action,
-                        webView = wv,
-                        context = this@MainActivity,
-                        onDownloadStarted = { currentOnDownloadStarted(it) },
-                        launchDownload = { currentLaunchDownload(it) },
-                    ).let { result ->
-                        when (result) {
-                            ContextMenuResult.None -> Unit
-                            is ContextMenuResult.Message -> onShowMessage(result.text)
-                            is ContextMenuResult.Base64Image -> onShowBase64Image(result.dataUrl)
-                            is ContextMenuResult.SaveInlineImage ->
-                                saveInlineImageToGallery(result.dataUrl, onShowMessage)
-                            is ContextMenuResult.ShareInlineImage ->
-                                shareInlineImage(result.dataUrl, onShowMessage)
-                        }
-                    }
-                },
-                onDismiss = { contextMenuActions.value = emptyList() }
-            )
-        }
-
         // ── WebView pause/resume ───────────────────────────────────
         // Handled at Activity level (onResume/onPause overrides): a
         // composition-scoped effect re-subscribes on every tab switch, and
@@ -1402,7 +1478,7 @@ class MainActivity : AppCompatActivity() {
         if (previousId != null && previousId != tabId) {
             // A pending long-press menu belongs to the old tab; its actions
             // would dispatch against the new tab's WebView.
-            contextMenuActions.value = emptyList()
+            contextMenu.dismiss()
             webViews[previousId]?.apply {
                 persistSessionState(previousId, this)
                 // A tab switch leaves fullscreen video behind — the overlay
@@ -1462,16 +1538,8 @@ class MainActivity : AppCompatActivity() {
             installPullToRefreshTouchBridge(pullBridge)
             installPullToRefreshFrameObserver()
 
-            // ── Long-press → Compose context menu via state ──
-            setOnLongClickListener {
-                val actions = ContextMenuHandler.getContextMenuActions(this)
-                if (actions.isNotEmpty()) {
-                    contextMenuActions.value = actions
-                    true
-                } else {
-                    false
-                }
-            }
+            // ── Long-press → centered Compose menu ───────────
+            setOnLongClickListener { openContextMenu(this) }
 
             // Rebound with the screen's snackbar and permission gate by the AndroidView update.
             bindDownloadListener(onDownloadStarted = { _ -> }, launchDownload = { it() })
@@ -2131,9 +2199,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun copyUrl(url: String) {
+    private fun copyUrl(url: String) = copyText(url)
+
+    /** Puts [text] on the clipboard; [ClipData] needs a label, which the app never shows. */
+    private fun copyText(text: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.website_url), url))
+        clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.website_url), text))
     }
 
     /**
