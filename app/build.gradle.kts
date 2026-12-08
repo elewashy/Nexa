@@ -51,7 +51,7 @@ if (requestedReleaseBuild && !hasReleaseSigningConfig && !allowUnsignedRelease) 
     )
 }
 
-val baseVersion = "1.4.3"
+val baseVersion = "1.5.0"
 val parts = baseVersion.split('.').map(String::toInt)
 require(parts.size == 3 && parts[0] in 0..209 && parts.drop(1).all { it in 0..99 })
 val versionBase = ((parts[0] * 100 + parts[1]) * 100 + parts[2]) * 1000

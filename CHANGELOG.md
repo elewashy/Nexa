@@ -6,12 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-08
+
 ### Added
 
 - **Browser:** Tablets and larger windows open Chrome-style tabs: a horizontal tab strip sits above the address row, with one tap to switch or close a tab and a new-tab action that stays reachable however many tabs are open. The active tab uses Chrome's silhouette and merges into the toolbar below it.
 - **Browser:** The wide-layout address row keeps home, back, forward, reload, bookmark, share, and the tab count one tap away instead of behind the overflow menu.
 - **Browser:** The long-press menu now covers both links and images with the actions a browser is expected to offer: open in a new tab, open in an incognito tab, copy the address, download, save, view, and share.
 - **Browser:** "Open in new tab" keeps the current browsing mode, opens the page behind the one you are reading, and offers a snackbar action to switch to it.
+- **Browser:** More Options now includes **New incognito tab** directly below **New tab**. The new item and the link menu use the same incognito icon.
 
 ### Changed
 
@@ -286,7 +289,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 - Initial release with browsing, ad blocking, safer link handling, large-file downloads, filter updates, and GitHub release updates.
 
-[Unreleased]: https://github.com/elewashy/Nexa/compare/v1.4.3...HEAD
+[Unreleased]: https://github.com/elewashy/Nexa/compare/v1.5.0-beta.1...HEAD
+[1.5.0]: https://github.com/elewashy/Nexa/compare/v1.4.3...v1.5.0-beta.1
 [1.4.3]: https://github.com/elewashy/Nexa/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/elewashy/Nexa/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/elewashy/Nexa/compare/v1.4.0...v1.4.1
