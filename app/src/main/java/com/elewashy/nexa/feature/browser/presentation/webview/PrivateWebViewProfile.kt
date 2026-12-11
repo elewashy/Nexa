@@ -55,12 +55,14 @@ class PrivateWebViewProfile {
         // Some providers keep the Profile object alive briefly after the last
         // WebView is destroyed. Clear every exposed store even when deletion
         // must be retried at the next session boundary.
-        runCatching {
+        try {
             store.getProfile(PROFILE_NAME)?.let { profile ->
                 profile.cookieManager.removeAllCookies(null)
                 profile.webStorage.deleteAllData()
                 profile.geolocationPermissions.clearAll()
             }
+        } catch (_: Exception) {
+            // Best-effort cleanup when the provider rejects operations on a closing profile.
         }
     }
 

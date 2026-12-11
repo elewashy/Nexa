@@ -256,6 +256,9 @@ dependencies {
     // Hilt - Dependency Injection
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
+    // Align kotlin-metadata-jvm with the Kotlin compiler version so Hilt's
+    // aggregating processor and KSP processors can read metadata from Kotlin 2.5+ classes.
+    ksp(libs.kotlin.metadata.jvm)
     implementation(libs.hilt.lifecycle.viewmodel.compose)
 
     // Structured persistence

@@ -76,7 +76,7 @@ class FaviconRepository @Inject constructor(
         val origin = origin(pageUrl.orEmpty()) ?: return
         bitmap ?: return
         applicationScope.launch(ioDispatcher) {
-            runCatching {
+            try {
                 directory.mkdirs()
                 val key = cacheKey(origin)
                 val target = File(directory, "$key.png")
@@ -95,6 +95,8 @@ class FaviconRepository @Inject constructor(
                     storesSincePrune.set(0)
                     pruneCache()
                 }
+            } catch (_: Exception) {
+                // Best-effort disk cache write; in-memory state remains valid.
             }
         }
     }

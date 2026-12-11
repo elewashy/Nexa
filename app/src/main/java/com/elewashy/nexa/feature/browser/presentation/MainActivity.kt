@@ -2137,7 +2137,11 @@ class MainActivity : AppCompatActivity() {
             startActivity(panel)
         } catch (e: ActivityNotFoundException) {
             Log.w(TAG, "No connectivity settings screen", e)
-            runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            try {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            } catch (fallbackError: ActivityNotFoundException) {
+                Log.w(TAG, "No system settings screen", fallbackError)
+            }
         }
     }
 
