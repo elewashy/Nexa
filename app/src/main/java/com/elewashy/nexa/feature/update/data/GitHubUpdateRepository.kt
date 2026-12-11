@@ -131,10 +131,12 @@ class GitHubUpdateRepository @Inject constructor(
         }
 
         fun write(url: String, etag: String, body: String) {
-            runCatching {
+            try {
                 val key = key(url)
                 File(dir, "$key.body").writeText(body)
                 File(dir, "$key.etag").writeText(etag)
+            } catch (_: Exception) {
+                // Best-effort cache write; failures must not break update checks.
             }
         }
 

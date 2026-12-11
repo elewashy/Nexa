@@ -82,14 +82,13 @@ internal class NetworkFilterIndex internal constructor(
     fun forEachMatch(request: FilterRequest, keys: RequestKeys, action: (NetworkFilter) -> Unit) {
         if (size == 0) return
         val seen = HashSet<NetworkFilter>()
-        val visit: (NetworkFilter) -> Boolean = { f ->
+        val visit: (NetworkFilter) -> Unit = { f ->
             if (f.matches(request) && seen.add(f)) action(f)
-            false
         }
-        for (h in keys.hostSuffixes) byHost[h]?.forEach { visit(it) }
-        for (t in keys.tokens) byToken[t]?.forEach { visit(it) }
-        for (h in keys.pageSuffixes) byPage[h]?.forEach { visit(it) }
-        unindexed.forEach { visit(it) }
+        for (h in keys.hostSuffixes) byHost[h]?.forEach(visit)
+        for (t in keys.tokens) byToken[t]?.forEach(visit)
+        for (h in keys.pageSuffixes) byPage[h]?.forEach(visit)
+        unindexed.forEach(visit)
     }
 
     private inline fun scan(

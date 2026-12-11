@@ -428,7 +428,13 @@ class TabRepositoryImpl @Inject constructor(
             // An unreadable row (corruption, oversized blob from an older build) must never block
             // the tab from opening: drop it and fall back to the persisted URL.
             Log.w(TAG, "Discarding unreadable session state for tab $tabId", e)
-            runCatching { dao.deleteSessionState(tabId) }
+            try {
+                dao.deleteSessionState(tabId)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Best-effort cleanup of the unreadable row.
+            }
             null
         }
     }
