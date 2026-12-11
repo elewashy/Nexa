@@ -13,7 +13,7 @@ okhttp = "5.5.1"
 desugarJdkLibs = "2.1.5"
 
 # Jetpack Compose
-composeBom = "2026.11.01"
+composeBom = "2026.12.00"
 composeMaterial3 = "1.6.0-alpha01"
 graphicsShapes = "1.1.0"
 lifecycleCompose = "2.11.1"
