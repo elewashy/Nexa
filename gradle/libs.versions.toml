@@ -20,7 +20,7 @@ lifecycleCompose = "2.11.1"
 navigation3 = "1.2.2"
 
 # Dependency Injection
-hilt = "2.60.1"
+hilt = "2.61"
 hiltLifecycleViewModelCompose = "1.4.0"
 
 # Persistence
