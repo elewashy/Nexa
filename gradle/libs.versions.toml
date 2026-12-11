@@ -14,7 +14,7 @@ desugarJdkLibs = "2.1.5"
 
 # Jetpack Compose
 composeBom = "2026.12.00"
-composeMaterial3 = "1.6.0-alpha01"
+composeMaterial3 = "1.6.0-alpha02"
 graphicsShapes = "1.1.0"
 lifecycleCompose = "2.11.1"
 navigation3 = "1.2.2"
