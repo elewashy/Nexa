@@ -37,14 +37,8 @@ data class AdBlockStatus(
     val totalFilters: Int get() = networkFilters + cosmeticFilters + scriptletFilters
 }
 
-/** Result of an update pass. */
 data class FilterUpdateResult(
-    /** Lists whose check completed (200 or 304). */
     val checked: Int,
-    /** Lists whose content changed. */
     val updated: Int,
-    /** Lists whose check failed; their previous copy is kept. */
     val failed: Int,
-) {
-    val success: Boolean get() = failed == 0
-}
+)

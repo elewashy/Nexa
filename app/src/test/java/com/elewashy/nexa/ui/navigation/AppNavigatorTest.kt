@@ -5,8 +5,8 @@ import androidx.navigation3.runtime.serialization.NavBackStackSerializer
 import androidx.savedstate.serialization.decodeFromSavedState
 import androidx.savedstate.serialization.encodeToSavedState
 import com.elewashy.nexa.feature.adblock.presentation.AdBlockDestination
-import com.elewashy.nexa.feature.downloads.presentation.DownloadsPage
-import com.elewashy.nexa.feature.settings.presentation.settings.SettingsDestination
+import com.elewashy.nexa.feature.downloads.presentation.DownloadsDestination
+import com.elewashy.nexa.feature.settings.presentation.SettingsDestination
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,8 +41,8 @@ class AppNavigatorTest {
     fun `navigate to a page deeper in the stack returns to it`() {
         val navigator = navigator(
             AppRoute.Downloads(),
-            AppRoute.Downloads(DownloadsPage.Settings),
-            AppRoute.Downloads(DownloadsPage.Layout),
+            AppRoute.Downloads(DownloadsDestination.Settings),
+            AppRoute.Downloads(DownloadsDestination.Layout),
         )
 
         navigator.navigate(AppRoute.Downloads())
@@ -79,7 +79,7 @@ class AppNavigatorTest {
     @Test
     fun `every route has a distinct content key`() {
         val routes = listOf(AppRoute.Browser, AppRoute.History, AppRoute.Bookmarks, AppRoute.Update()) +
-            DownloadsPage.entries.map(AppRoute::Downloads) +
+            DownloadsDestination.entries.map(AppRoute::Downloads) +
             AdBlockDestination.entries.map(AppRoute::AdBlock) +
             SettingsDestination.entries.map(AppRoute::Settings)
 

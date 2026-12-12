@@ -3,7 +3,7 @@ package com.elewashy.nexa.feature.update.domain.usecase
 import android.util.Log
 import com.elewashy.nexa.core.network.NetworkMonitor
 import com.elewashy.nexa.core.storage.AppPreferences
-import com.elewashy.nexa.feature.update.domain.ManagerUpdateRepository
+import com.elewashy.nexa.feature.update.domain.AppUpdateRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
@@ -16,13 +16,13 @@ import javax.inject.Inject
 class CheckForUpdateOnLaunchUseCase @Inject constructor(
     private val appPreferences: AppPreferences,
     private val networkMonitor: NetworkMonitor,
-    private val managerUpdateRepository: ManagerUpdateRepository,
+    private val appUpdateRepository: AppUpdateRepository,
 ) {
     suspend operator fun invoke() {
         if (com.elewashy.nexa.BuildConfig.DEBUG || !appPreferences.autoUpdateCheck.first()) return
         networkMonitor.online.first { it }
         try {
-            managerUpdateRepository.getUpdateOrNull(refetch = true)
+            appUpdateRepository.getUpdateOrNull(refetch = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

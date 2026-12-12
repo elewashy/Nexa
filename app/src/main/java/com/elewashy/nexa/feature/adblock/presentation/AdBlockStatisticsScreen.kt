@@ -62,8 +62,11 @@ fun AdBlockStatisticsScreen(
 
     LaunchedEffect(resetDone) {
         if (!resetDone) return@LaunchedEffect
-        viewModel.onResetShown()
-        snackbarHostState.showSnackbar(resetMessage)
+        try {
+            snackbarHostState.showSnackbar(resetMessage)
+        } finally {
+            viewModel.onResetShown()
+        }
     }
 
     val loaded = state

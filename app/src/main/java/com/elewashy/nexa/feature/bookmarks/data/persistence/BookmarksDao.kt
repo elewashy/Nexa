@@ -28,15 +28,6 @@ enum class BookmarkUpdateOutcome {
 @Dao
 interface BookmarksDao {
 
-    @Query("SELECT * FROM bookmarks ORDER BY created_at DESC, id DESC")
-    fun observeAll(): Flow<List<BookmarkEntity>>
-
-    @Query(
-        "SELECT * FROM bookmarks WHERE url LIKE :query OR title LIKE :query " +
-            "ORDER BY created_at DESC, id DESC"
-    )
-    fun observeSearch(query: String): Flow<List<BookmarkEntity>>
-
     @Query("SELECT * FROM bookmarks WHERE url = :url LIMIT 1")
     suspend fun byUrl(url: String): BookmarkEntity?
 
@@ -75,9 +66,6 @@ interface BookmarksDao {
      */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(entity: BookmarkEntity): Long
-
-    @Query("UPDATE bookmarks SET title = :title, updated_at = :updatedAt WHERE id = :id")
-    suspend fun updateTitle(id: Long, title: String, updatedAt: Long): Int
 
     @Query(
         "UPDATE bookmarks SET title = :title, url = :url, folder_id = :folderId, " +
@@ -224,38 +212,6 @@ interface BookmarksDao {
         }
     }
 
-    @Transaction
-    suspend fun moveBookmarkToIndex(id: Long, folderId: Long?, targetIndex: Int) {
-        val ordered = bookmarksInFolder(folderId)
-        val sourceIndex = ordered.indexOfFirst { it.id == id }
-        if (sourceIndex < 0) return
-        val destination = targetIndex.coerceIn(0, ordered.lastIndex)
-        if (sourceIndex == destination) return
-        val moved = ordered.toMutableList().apply { add(destination, removeAt(sourceIndex)) }
-        val position = positionAt(moved, destination) { it.position }
-        if (position != null) {
-            updatePosition(id, position)
-        } else {
-            moved.forEachIndexed { index, item -> updatePosition(item.id, normalizedPosition(index)) }
-        }
-    }
-
-    @Transaction
-    suspend fun swapPositions(first: BookmarkEntity, second: BookmarkEntity) {
-        if (first.position != second.position) {
-            updatePosition(first.id, second.position)
-            updatePosition(second.id, first.position)
-        } else if (first.id < second.id) {
-            // Equal millisecond positions are possible for rapid inserts. Preserve the requested
-            // downward swap instead of letting the id tie-breaker keep the old order.
-            updatePosition(first.id, first.position + 1)
-            updatePosition(second.id, second.position)
-        } else {
-            updatePosition(first.id, first.position)
-            updatePosition(second.id, second.position + 1)
-        }
-    }
-
     @Query("UPDATE bookmark_folders SET position = :position WHERE id = :id")
     suspend fun updateFolderPosition(id: Long, position: Long): Int
 
@@ -265,36 +221,6 @@ interface BookmarksDao {
             "ORDER BY position ASC, id ASC"
     )
     suspend fun foldersInParent(parentId: Long?): List<BookmarkFolderEntity>
-
-    @Transaction
-    suspend fun moveFolderToIndex(id: Long, parentId: Long?, targetIndex: Int) {
-        val ordered = foldersInParent(parentId)
-        val sourceIndex = ordered.indexOfFirst { it.id == id }
-        if (sourceIndex < 0) return
-        val destination = targetIndex.coerceIn(0, ordered.lastIndex)
-        if (sourceIndex == destination) return
-        val moved = ordered.toMutableList().apply { add(destination, removeAt(sourceIndex)) }
-        val position = positionAt(moved, destination) { it.position }
-        if (position != null) {
-            updateFolderPosition(id, position)
-        } else {
-            moved.forEachIndexed { index, item -> updateFolderPosition(item.id, normalizedPosition(index)) }
-        }
-    }
-
-    @Transaction
-    suspend fun swapFolderPositions(first: BookmarkFolderEntity, second: BookmarkFolderEntity) {
-        if (first.position != second.position) {
-            updateFolderPosition(first.id, second.position)
-            updateFolderPosition(second.id, first.position)
-        } else if (first.id < second.id) {
-            updateFolderPosition(first.id, first.position + 1)
-            updateFolderPosition(second.id, second.position)
-        } else {
-            updateFolderPosition(first.id, first.position)
-            updateFolderPosition(second.id, second.position + 1)
-        }
-    }
 
     @Query("UPDATE bookmarks SET folder_id = :parentId WHERE folder_id = :folderId")
     suspend fun moveBookmarksToParent(folderId: Long, parentId: Long?): Int

@@ -35,6 +35,11 @@ class PageMediaProbe @Inject constructor(
 
     private val script: String? by lazy(::readScript)
 
+    /** Pre-reads the probe script on a background thread so first WebView creation avoids asset I/O. */
+    fun warmUp() {
+        script
+    }
+
     /**
      * Registers the probe on [webView] before its first load. [onReport]
      * runs on the UI thread with the reported page URL and whether it has

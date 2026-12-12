@@ -7,7 +7,7 @@ import com.elewashy.nexa.feature.adblock.data.lists.FilterListSource
 import com.elewashy.nexa.feature.adblock.data.lists.ImportedFilterList
 import com.elewashy.nexa.feature.adblock.data.persistence.FilterListSettingEntity
 import com.elewashy.nexa.feature.adblock.data.persistence.FilterListSettingsDao
-import com.elewashy.nexa.feature.adblock.data.resources.BrowserResourceRepository
+import com.elewashy.nexa.feature.adblock.data.resources.FilterListCacheRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -36,7 +36,7 @@ data class SelectedFilterList(
 @Singleton
 class FilterListRepository @Inject constructor(
     private val dao: FilterListSettingsDao,
-    private val resources: BrowserResourceRepository,
+    private val resources: FilterListCacheRepository,
     appPreferences: AppPreferences,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {

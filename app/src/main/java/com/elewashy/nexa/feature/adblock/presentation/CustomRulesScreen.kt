@@ -34,13 +34,13 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.elewashy.nexa.R
 import com.elewashy.nexa.feature.adblock.domain.model.CustomRule
-import com.elewashy.nexa.feature.adblock.presentation.components.AdBlockEmptyState
 import com.elewashy.nexa.feature.adblock.presentation.components.AdBlockPageScaffold
 import com.elewashy.nexa.feature.adblock.presentation.components.CustomRuleEditorDialog
 import com.elewashy.nexa.feature.adblock.presentation.components.RuleKindText
 import com.elewashy.nexa.feature.adblock.presentation.components.RuleText
 import com.elewashy.nexa.feature.adblock.presentation.components.SectionFooter
 import com.elewashy.nexa.feature.adblock.presentation.components.adBlockListWidth
+import com.elewashy.nexa.ui.components.common.AppEmptyState
 import com.elewashy.nexa.ui.components.settings.ListSection
 import com.elewashy.nexa.ui.components.settings.SwitchSettingsItem
 import com.elewashy.nexa.ui.icons.Add
@@ -67,28 +67,31 @@ fun CustomRulesScreen(
 
     LaunchedEffect(message) {
         val current = message ?: return@LaunchedEffect
-        viewModel.onMessageShown()
-        when (current) {
-            is CustomRulesMessage.Added -> {
-                val (added, duplicates) = current.result
-                val text = buildList {
-                    if (added > 0) add(resources.getQuantityString(R.plurals.adblock_rules_added, added, added))
-                    if (duplicates > 0) {
-                        add(resources.getQuantityString(R.plurals.adblock_rules_duplicates_skipped, duplicates, duplicates))
-                    }
-                }.joinToString(" · ")
-                if (text.isNotEmpty()) snackbarHostState.showSnackbar(text)
+        try {
+            when (current) {
+                is CustomRulesMessage.Added -> {
+                    val (added, duplicates) = current.result
+                    val text = buildList {
+                        if (added > 0) add(resources.getQuantityString(R.plurals.adblock_rules_added, added, added))
+                        if (duplicates > 0) {
+                            add(resources.getQuantityString(R.plurals.adblock_rules_duplicates_skipped, duplicates, duplicates))
+                        }
+                    }.joinToString(" · ")
+                    if (text.isNotEmpty()) snackbarHostState.showSnackbar(text)
+                }
+                is CustomRulesMessage.Deleted -> {
+                    val count = current.deleted.count
+                    val result = snackbarHostState.showSnackbar(
+                        message = resources.getQuantityString(R.plurals.adblock_rules_deleted, count, count),
+                        actionLabel = resources.getString(R.string.undo),
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) viewModel.undoDelete(current.deleted)
+                }
+                CustomRulesMessage.Duplicate -> snackbarHostState.showSnackbar(resources.getString(R.string.adblock_rule_duplicate))
             }
-            is CustomRulesMessage.Deleted -> {
-                val count = current.deleted.count
-                val result = snackbarHostState.showSnackbar(
-                    message = resources.getQuantityString(R.plurals.adblock_rules_deleted, count, count),
-                    actionLabel = resources.getString(R.string.undo),
-                    duration = SnackbarDuration.Long,
-                )
-                if (result == SnackbarResult.ActionPerformed) viewModel.undoDelete(current.deleted)
-            }
-            CustomRulesMessage.Duplicate -> snackbarHostState.showSnackbar(resources.getString(R.string.adblock_rule_duplicate))
+        } finally {
+            viewModel.onMessageShown()
         }
     }
 
@@ -113,7 +116,7 @@ fun CustomRulesScreen(
             {
                 if (ui.rules.isEmpty()) {
                     item(key = "empty") {
-                        AdBlockEmptyState(
+                        AppEmptyState(
                             icon = Rule,
                             title = stringResource(R.string.adblock_rules_empty_title),
                             description = stringResource(R.string.adblock_rules_empty_description),

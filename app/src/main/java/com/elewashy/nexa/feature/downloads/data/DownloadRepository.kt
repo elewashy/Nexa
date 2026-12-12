@@ -2,7 +2,6 @@ package com.elewashy.nexa.feature.downloads.data
 
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadRequest
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -84,14 +83,8 @@ interface DownloadRepository {
     /** Rechecks completed files after returning from external file managers. */
     suspend fun refreshFileAvailability()
 
-    /** Retries failed work, restarting from zero when the downloaded file was deleted. */
-    suspend fun retry(id: Long)
-
     /** Atomically renames a completed file and its persisted metadata where possible. */
     suspend fun renameCompleted(id: Long, requestedName: String): RenameDownloadResult
-
-    /** Observes a single download by ID. Emits null once the item is gone. */
-    fun observe(id: Long): Flow<DownloadItem?>
 }
 
 enum class RenameDownloadResult {

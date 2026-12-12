@@ -57,6 +57,7 @@ import com.elewashy.nexa.ui.icons.FileDownload
 import com.elewashy.nexa.ui.icons.InstallMobile
 import com.elewashy.nexa.ui.icons.Refresh
 import java.io.File
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -79,17 +80,28 @@ fun UpdateScreen(
     var backPressedOnce by remember { mutableStateOf(false) }
     val pressBackAgainMsg = stringResource(R.string.press_back_again_to_cancel_update)
 
-    // Only an update in progress needs a confirming second Back; otherwise the navigation host
-    // owns Back, including its predictive back preview.
-    BackHandler(enabled = viewModel.state == State.DOWNLOADING || viewModel.state == State.CAN_INSTALL) {
-        if (backPressedOnce) {
-            viewModel.cancelUpdate()
-            onBackClick()
+    androidx.compose.runtime.LaunchedEffect(backPressedOnce) {
+        if (!backPressedOnce) return@LaunchedEffect
+        delay(2_500L)
+        backPressedOnce = false
+    }
+
+    val isDownloading = viewModel.state == State.DOWNLOADING
+    val handleBack = {
+        if (isDownloading) {
+            if (backPressedOnce) {
+                viewModel.cancelUpdate()
+                onBackClick()
+            } else {
+                backPressedOnce = true
+                showMessage(pressBackAgainMsg, SnackbarDuration.Short)
+            }
         } else {
-            backPressedOnce = true
-            showMessage(pressBackAgainMsg, SnackbarDuration.Short)
+            onBackClick()
         }
     }
+
+    BackHandler(enabled = isDownloading) { handleBack() }
 
     val buttonConfig = when (viewModel.state) {
         State.CAN_DOWNLOAD -> Triple(
@@ -150,19 +162,7 @@ fun UpdateScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        if (viewModel.state == State.DOWNLOADING || viewModel.state == State.CAN_INSTALL) {
-                            if (backPressedOnce) {
-                                viewModel.cancelUpdate()
-                                onBackClick()
-                            } else {
-                                backPressedOnce = true
-                                showMessage(pressBackAgainMsg, SnackbarDuration.Short)
-                            }
-                        } else {
-                            onBackClick()
-                        }
-                    }) {
+                    IconButton(onClick = handleBack) {
                         Icon(
                             imageVector = ArrowBack,
                             contentDescription = stringResource(R.string.back),

@@ -139,12 +139,20 @@ class DownloadTask(
     }
 
     fun pause() {
-        synchronized(stateLock) { stopped = true }
+        val alreadyCompleted = synchronized(stateLock) {
+            if (item.status == DownloadStatus.COMPLETED) return@synchronized true
+            stopped = true
+            false
+        }
+        if (alreadyCompleted) return
         job?.cancel()
         cancelCalls()
-        synchronized(stateLock) { item.downloadedBytes = segments.sumOf { it.effectiveDownloadedBytes }.takeIf { segments.isNotEmpty() } ?: item.downloadedBytes }
-        item.downloadSpeedBytesPerSecond = 0
-        updateStatus(DownloadStatus.PAUSED)
+        synchronized(stateLock) {
+            if (item.status == DownloadStatus.COMPLETED) return
+            item.downloadedBytes = segments.sumOf { it.effectiveDownloadedBytes }.takeIf { segments.isNotEmpty() } ?: item.downloadedBytes
+            item.downloadSpeedBytesPerSecond = 0
+            updateStatus(DownloadStatus.PAUSED)
+        }
     }
 
     fun cancel(cleanupScope: CoroutineScope? = null): Job {
@@ -161,8 +169,7 @@ class DownloadTask(
         return cleanup
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    fun cleanup(cleanupScope: CoroutineScope? = null): Job? {
+    fun cleanup(): Job? {
         synchronized(stateLock) { stopped = true }
         job?.cancel()
         cancelCalls()

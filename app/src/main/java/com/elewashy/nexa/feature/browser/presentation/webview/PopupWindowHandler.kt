@@ -33,11 +33,13 @@ class PopupWindowHandler(
     private val openInNewTab: (url: String) -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val activeSessions = LinkedHashSet<ProbeSession>()
+    private var disposed = false
 
     fun onCreateWindow(opener: WebView, isUserGesture: Boolean, resultMsg: Message): Boolean {
         // Chromium's popup blocker already stops gesture-less window.open
         // (javaScriptCanOpenWindowsAutomatically = false); refuse anything else that slips through.
-        if (!isUserGesture) return false
+        if (disposed || !isUserGesture) return false
         val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
         val tappedLink = tappedLinkUrl(opener)
         val probe = try {
@@ -47,14 +49,25 @@ class PopupWindowHandler(
             return false
         }
         val session = ProbeSession(probe, tappedLink)
+        activeSessions.add(session)
         probe.webViewClient = session
         transport.webView = probe
         resultMsg.sendToTarget()
-        mainHandler.postDelayed(session::expire, PROBE_TIMEOUT_MS)
+        mainHandler.postDelayed(session.expireRunnable, PROBE_TIMEOUT_MS)
         return true
     }
 
-    private fun dispose(probe: WebView) {
+    /** Cancels pending popup timeouts and destroys any in-flight detached probe WebViews. */
+    fun dispose() {
+        if (disposed) return
+        disposed = true
+        val sessions = activeSessions.toList()
+        activeSessions.clear()
+        sessions.forEach { it.cancelImmediate() }
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    private fun disposeProbe(probe: WebView) {
         if (probe.tag == DISPOSED) return
         probe.tag = DISPOSED
         probe.stopLoading()
@@ -73,6 +86,7 @@ class PopupWindowHandler(
         private val tappedLink: String?,
     ) : WebViewClient() {
         private var done = false
+        val expireRunnable = Runnable { expire() }
 
         fun expire() {
             if (!done) {
@@ -81,12 +95,22 @@ class PopupWindowHandler(
             }
         }
 
+        fun cancelImmediate() {
+            done = true
+            mainHandler.removeCallbacks(expireRunnable)
+            disposeProbe(probe)
+        }
+
         private fun finish(url: String?) {
             if (done) return
             done = true
+            activeSessions.remove(this)
+            mainHandler.removeCallbacks(expireRunnable)
             // Destroy after the current callback returns; WebView forbids destroy() re-entrantly.
-            mainHandler.post { dispose(probe) }
-            if (url != null && contentBlocker.allowPopup(url, tappedLink)) openInNewTab(url)
+            mainHandler.post { disposeProbe(probe) }
+            if (!disposed && url != null && contentBlocker.allowPopup(url, tappedLink)) {
+                openInNewTab(url)
+            }
         }
 
         private fun capture(url: String?) {

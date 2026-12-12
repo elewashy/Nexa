@@ -21,6 +21,38 @@ class DomainConstraint private constructor(
     /** Positive hostname hashes, used to index specific cosmetic filters. */
     internal fun includeHashes(): LongArray = includes
 
+    /**
+     * True when [ctx] is explicitly negated by this constraint (a `~host` entry hits before any
+     * more-specific inclusion). Used to enforce `~host` vetoes alongside `site>>` or `/regex/`.
+     */
+    fun isExcluded(ctx: HostContext): Boolean {
+        if (excludes.isEmpty() || ctx.host.isEmpty()) return false
+        val host = ctx.host
+        val hostEnd = host.length
+        val entityEnd = hostEnd - ctx.publicSuffixLength
+        var start = 0
+        while (true) {
+            val hostHash = Fnv.hash(host, start, hostEnd)
+            val entityHash = if (hasEntities && ctx.publicSuffixLength > 0 && start < entityEnd) {
+                Fnv.entity(host, start, entityEnd)
+            } else {
+                0L
+            }
+            if (excludes.binarySearch(hostHash) >= 0 || (entityHash != 0L && excludes.binarySearch(entityHash) >= 0)) {
+                return true
+            }
+            if (includes.isNotEmpty() &&
+                (includes.binarySearch(hostHash) >= 0 || (entityHash != 0L && includes.binarySearch(entityHash) >= 0))
+            ) {
+                return false
+            }
+            val dot = host.indexOf('.', start)
+            if (dot == -1) break
+            start = dot + 1
+        }
+        return false
+    }
+
     fun matches(ctx: HostContext): Boolean {
         val host = ctx.host
         if (host.isEmpty()) return includes.isEmpty()

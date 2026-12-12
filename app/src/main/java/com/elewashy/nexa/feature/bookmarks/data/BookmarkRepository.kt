@@ -21,9 +21,6 @@ enum class BookmarkUpdateResult {
  */
 interface BookmarkRepository {
 
-    /** Bookmarks newest-first; a blank [query] returns everything. */
-    fun observeBookmarks(query: String): Flow<List<BookmarkItem>>
-
     /** Every bookmarked URL, for cheap membership checks across many pages (tab overview). */
     fun observeBookmarkedUrls(): Flow<Set<String>>
 
@@ -41,8 +38,6 @@ interface BookmarkRepository {
      * toggles in an unspecified caller order.
      */
     suspend fun toggle(url: String, title: String): Boolean
-
-    suspend fun updateTitle(id: Long, title: String)
 
     /**
      * Atomically edits title, URL, and location. Blank values are rejected and an existing URL is
@@ -86,16 +81,6 @@ interface BookmarkRepository {
 
     suspend fun markOpened(id: Long)
 
-    suspend fun swapOrder(first: BookmarkItem, second: BookmarkItem)
-
     /** Atomically moves either item type within the mixed folder/bookmark sibling sequence. */
     suspend fun moveSiblingToIndex(id: Long, isFolder: Boolean, parentId: Long?, targetIndex: Int)
-
-    /** Atomically moves a bookmark among siblings; out-of-range indices are safely clamped. */
-    suspend fun moveBookmarkToIndex(id: Long, folderId: Long?, targetIndex: Int)
-
-    suspend fun swapFolderOrder(first: BookmarkFolder, second: BookmarkFolder)
-
-    /** Atomically moves a folder among siblings; out-of-range indices are safely clamped. */
-    suspend fun moveFolderToIndex(id: Long, parentId: Long?, targetIndex: Int)
 }

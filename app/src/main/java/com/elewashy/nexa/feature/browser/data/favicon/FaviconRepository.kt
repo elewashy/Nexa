@@ -80,14 +80,21 @@ class FaviconRepository @Inject constructor(
                 directory.mkdirs()
                 val key = cacheKey(origin)
                 val target = File(directory, "$key.png")
-                val temporary = File(directory, "$key.tmp")
+                val temporary = File.createTempFile("$key-", ".tmp", directory)
                 val normalized = bitmap.downscale(MAX_ICON_SIZE_PX)
-                temporary.outputStream().buffered().use { output ->
-                    check(normalized.compress(Bitmap.CompressFormat.PNG, PNG_QUALITY, output))
-                }
-                if (!temporary.renameTo(target)) {
-                    temporary.copyTo(target, overwrite = true)
+                try {
+                    temporary.outputStream().buffered().use { output ->
+                        check(normalized.compress(Bitmap.CompressFormat.PNG, PNG_QUALITY, output))
+                    }
+                    if (!temporary.renameTo(target)) {
+                        temporary.copyTo(target, overwrite = true)
+                        temporary.delete()
+                    }
+                } catch (e: Exception) {
                     temporary.delete()
+                    throw e
+                } finally {
+                    if (normalized !== bitmap && !normalized.isRecycled) normalized.recycle()
                 }
                 sources[origin]?.value =
                     FaviconSource.Local(target, "$key-${target.lastModified()}")

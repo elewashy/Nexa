@@ -22,11 +22,6 @@ class BookmarkRepositoryImpl @Inject constructor(
     private val dao: BookmarksDao,
 ) : BookmarkRepository {
 
-    override fun observeBookmarks(query: String): Flow<List<BookmarkItem>> {
-        val source = if (query.isBlank()) dao.observeAll() else dao.observeSearch("%$query%")
-        return source.map { rows -> rows.map { it.toItem() } }
-    }
-
     override fun observeBookmarkedUrls(): Flow<Set<String>> =
         dao.observeUrls().map { urls -> urls.toHashSet() }
 
@@ -45,10 +40,6 @@ class BookmarkRepositoryImpl @Inject constructor(
         return dao.toggle(
             BookmarkEntity(url = url, title = title, createdAt = now, updatedAt = now)
         )
-    }
-
-    override suspend fun updateTitle(id: Long, title: String) {
-        dao.updateTitle(id, title, System.currentTimeMillis())
     }
 
     override suspend fun updateBookmark(
@@ -146,17 +137,14 @@ class BookmarkRepositoryImpl @Inject constructor(
         var ancestorId = parentId
         while (ancestorId != null) {
             if (ancestorId == id) return
-            ancestorId = dao.folderById(ancestorId)?.parentId ?: return
+            val folder = dao.folderById(ancestorId) ?: return
+            ancestorId = folder.parentId
         }
         dao.moveFolder(id, parentId, System.currentTimeMillis())
     }
 
     override suspend fun markOpened(id: Long) {
         dao.markOpened(id, System.currentTimeMillis())
-    }
-
-    override suspend fun swapOrder(first: BookmarkItem, second: BookmarkItem) {
-        dao.swapPositions(first.toEntity(), second.toEntity())
     }
 
     override suspend fun moveSiblingToIndex(
@@ -166,18 +154,6 @@ class BookmarkRepositoryImpl @Inject constructor(
         targetIndex: Int,
     ) {
         dao.moveSiblingToIndex(id, isFolder, parentId, targetIndex)
-    }
-
-    override suspend fun moveBookmarkToIndex(id: Long, folderId: Long?, targetIndex: Int) {
-        dao.moveBookmarkToIndex(id, folderId, targetIndex)
-    }
-
-    override suspend fun swapFolderOrder(first: BookmarkFolder, second: BookmarkFolder) {
-        dao.swapFolderPositions(first.toEntity(), second.toEntity())
-    }
-
-    override suspend fun moveFolderToIndex(id: Long, parentId: Long?, targetIndex: Int) {
-        dao.moveFolderToIndex(id, parentId, targetIndex)
     }
 
     private fun BookmarkEntity.toItem() = BookmarkItem(

@@ -9,6 +9,7 @@ import com.elewashy.nexa.feature.history.data.HistoryRepository
 import com.elewashy.nexa.feature.history.domain.model.HistoryItem
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
@@ -58,7 +59,12 @@ class HistoryViewModel @Inject constructor(
     val showClearDialog: StateFlow<Boolean> = _showClearDialog.asStateFlow()
 
     fun onSearchQueryChange(query: String) {
-        _searchQuery.value = query.take(MAX_SEARCH_QUERY_LENGTH)
+        val next = query.take(MAX_SEARCH_QUERY_LENGTH)
+        if (_searchQuery.value != next) {
+            selectionRequestVersion++
+            _selectionBusy.value = false
+            _searchQuery.value = next
+        }
     }
 
     fun toggleSelection(id: Long) {
@@ -78,7 +84,13 @@ class HistoryViewModel @Inject constructor(
         val query = _searchQuery.value
         _selectionBusy.value = true
         viewModelScope.launch {
-            val ids = runCatching { repository.matchingIds(query) }.getOrNull()
+            val ids = try {
+                repository.matchingIds(query)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
             if (requestVersion == selectionRequestVersion) {
                 ids?.let { _selectedIds.value = it }
                 _selectionBusy.value = false

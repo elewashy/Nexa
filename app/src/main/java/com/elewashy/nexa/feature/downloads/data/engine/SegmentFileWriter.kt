@@ -31,9 +31,6 @@ class SegmentFileWriter(private val filePath: String, private val totalSize: Lon
         }
     }
 
-    fun writeAt(position: Long, data: ByteArray, offset: Int = 0, length: Int = data.size) =
-        writeAt(position, ByteBuffer.wrap(data, offset, length))
-
     internal fun writeAt(position: Long, buffer: ByteBuffer) {
         val output = ensureOpen()
         var offset = position

@@ -5,6 +5,7 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.map
+import com.elewashy.nexa.core.util.escapeLikePattern
 import com.elewashy.nexa.feature.history.data.persistence.HistoryDao
 import com.elewashy.nexa.feature.history.data.persistence.HistoryEntity
 import com.elewashy.nexa.feature.history.domain.model.HistoryItem
@@ -114,9 +115,6 @@ class HistoryRepositoryImpl @Inject constructor(
         lastVisitedAt = lastVisitedAt,
         visitCount = visitCount,
     )
-
-    private fun String.escapeLikePattern(): String =
-        replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
     companion object {
         private const val PAGE_SIZE = 30

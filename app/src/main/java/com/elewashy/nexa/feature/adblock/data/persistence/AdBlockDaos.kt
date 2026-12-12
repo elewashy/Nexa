@@ -88,9 +88,6 @@ interface SiteSettingsDao {
     @Query("SELECT * FROM adblock_site_settings ORDER BY host")
     fun observeAll(): Flow<List<SiteSettingsEntity>>
 
-    @Query("SELECT * FROM adblock_site_settings WHERE host = :host")
-    suspend fun byHost(host: String): SiteSettingsEntity?
-
     @Upsert
     suspend fun upsert(entity: SiteSettingsEntity)
 

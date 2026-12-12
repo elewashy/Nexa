@@ -50,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,8 +86,8 @@ import com.elewashy.nexa.core.util.SafeUrls.isSafeLoadableUrl
 import com.elewashy.nexa.core.util.UrlDisplay
 import com.elewashy.nexa.feature.browser.domain.model.PageLoadError
 import com.elewashy.nexa.feature.browser.presentation.error.BrowserErrorPagePreview
-import com.elewashy.nexa.feature.tabs.domain.model.BrowsingMode
-import com.elewashy.nexa.feature.tabs.domain.model.TabItem
+import com.elewashy.nexa.feature.browser.domain.tabs.model.BrowsingMode
+import com.elewashy.nexa.feature.browser.domain.tabs.model.TabItem
 import com.elewashy.nexa.ui.adaptive.rememberAdaptiveLayoutInfo
 import com.elewashy.nexa.ui.components.common.AppEmptyState
 import com.elewashy.nexa.ui.components.common.AppOverflowMenu
@@ -171,7 +172,9 @@ fun TabSwitcherSheet(
         if (!liveIds.containsAll(selectedTabIds)) selectedTabIds = selectedTabIds intersect liveIds
     }
     val selectionMode = selectedTabIds.isNotEmpty()
-    val selectedTabs = tabs.filter { it.id in selectedTabIds }
+    val selectedTabs = remember(tabs, selectedTabIds) {
+        if (selectedTabIds.isEmpty()) emptyList() else tabs.filter { it.id in selectedTabIds }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val resources = LocalResources.current
@@ -194,9 +197,6 @@ fun TabSwitcherSheet(
     LaunchedEffect(mode) {
         query = ""
         selectedTabIds = emptySet()
-    }
-    LaunchedEffect(tabs) {
-        selectedTabIds = selectedTabIds.intersect(tabs.mapTo(mutableSetOf()) { it.id })
     }
 
     Scaffold(
@@ -270,13 +270,15 @@ fun TabSwitcherSheet(
                 key = { it },
             ) { page ->
                 val workspaceMode = if (page == PRIVATE_PAGE) BrowsingMode.Private else BrowsingMode.Normal
-                val workspaceTabs = tabs.asSequence()
-                    .filter { it.browsingMode == workspaceMode }
-                    .filter { tab ->
-                        query.isBlank() || tab.title.contains(query, ignoreCase = true) ||
-                            tab.url.contains(query, ignoreCase = true)
-                    }
-                    .toList()
+                val workspaceTabs = remember(tabs, workspaceMode, query) {
+                    tabs.asSequence()
+                        .filter { it.browsingMode == workspaceMode }
+                        .filter { tab ->
+                            query.isBlank() || tab.title.contains(query, ignoreCase = true) ||
+                                tab.url.contains(query, ignoreCase = true)
+                        }
+                        .toList()
+                }
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.TopCenter,
@@ -625,7 +627,7 @@ private fun TabGrid(
             }
         }
     }
-    val displayedTabs = reorder.items(tabs)
+    val displayedTabs by remember(tabs, reorder) { derivedStateOf { reorder.items(tabs) } }
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = minimumCellWidth),
@@ -936,8 +938,9 @@ private fun TabCard(
                     if (pageLoadError != null) {
                         BrowserErrorPagePreview(pageLoadError)
                     } else if (thumbnail != null && !thumbnail.isRecycled) {
+                        val thumbnailBitmap = remember(thumbnail) { thumbnail.asImageBitmap() }
                         Image(
-                            bitmap = thumbnail.asImageBitmap(),
+                            bitmap = thumbnailBitmap,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.TopCenter,

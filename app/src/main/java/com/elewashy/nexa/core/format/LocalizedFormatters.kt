@@ -8,13 +8,21 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 object LocalizedFormatters {
+    private val mediumDateFormatters = ConcurrentHashMap<Locale, DateTimeFormatter>()
+    private val percentFormatters = ThreadLocal<Pair<Locale, NumberFormat>>()
+
     fun fileSize(context: Context, bytes: Long): String = Formatter.formatShortFileSize(context, bytes)
 
     /** Locale-aware medium date ("Sep 3, 2026") shared by every date-grouped list header. */
     fun mediumDate(date: LocalDate, locale: Locale): String =
-        date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
+        date.format(
+            mediumDateFormatters.computeIfAbsent(locale) {
+                DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(it)
+            },
+        )
 
     fun speed(context: Context, bytesPerSecond: Long): String {
         if (bytesPerSecond <= 0) return ""
@@ -23,7 +31,13 @@ object LocalizedFormatters {
 
     fun percent(context: Context, percent: Int): String {
         val locale = context.resources.configuration.locales[0]
-        return NumberFormat.getPercentInstance(locale).format(percent / 100.0)
+        val cached = percentFormatters.get()
+        val formatter = if (cached != null && cached.first == locale) {
+            cached.second
+        } else {
+            NumberFormat.getPercentInstance(locale).also { percentFormatters.set(locale to it) }
+        }
+        return formatter.format(percent / 100.0)
     }
 
     fun progressSize(context: Context, downloadedBytes: Long, totalBytes: Long): String {

@@ -92,6 +92,12 @@ class NexaWebChromeClient(
     /** `true` while a fullscreen custom view is showing. */
     val isFullscreen: Boolean get() = customView != null
 
+    /** Releases fullscreen state and any detached popup probe WebViews. */
+    fun dispose() {
+        onHideCustomView()
+        popupWindowHandler?.dispose()
+    }
+
     fun updateCallbacks(
         onProgressChangedEvent: (Int) -> Unit,
         onFullscreenEnter: () -> Unit,
@@ -163,17 +169,6 @@ class NexaWebChromeClient(
         } finally {
             showSystemBars()
         }
-    }
-
-    /**
-     * Call from the host's teardown to guarantee
-     * fullscreen state is cleaned up.
-     */
-    fun cleanUpFullscreen() {
-        // Use the same idempotent ownership release as a normal Chromium exit.
-        // Maintaining a second teardown path previously invoked the callback
-        // before clearing state, allowing a reentrant onHideCustomView call.
-        onHideCustomView()
     }
 
     // ────────────────────────────────────────────────────────────

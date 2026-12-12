@@ -62,31 +62,6 @@ class BookmarkRepositoryTest {
     }
 
     @Test
-    fun `observeBookmarks streams newest first and supports search`() = runTest {
-        repository.toggle("https://kotlinlang.org/", "Kotlin")
-        repository.toggle("https://example.com/", "Docs about kotlin")
-        repository.toggle("https://other.net/", "Unrelated")
-
-        val all = repository.observeBookmarks("").first()
-        assertEquals(3, all.size)
-        assertEquals("https://other.net/", all.first().url)
-
-        val matches = repository.observeBookmarks("kotlin").first()
-        assertEquals(2, matches.size)
-        assertTrue(matches.all { it.url != "https://other.net/" })
-    }
-
-    @Test
-    fun `updateTitle renames an existing bookmark`() = runTest {
-        repository.toggle("https://a.example/", "Old")
-        val id = repository.byUrl("https://a.example/")!!.id
-
-        repository.updateTitle(id, "New")
-
-        assertEquals("New", repository.byUrl("https://a.example/")?.title)
-    }
-
-    @Test
     fun `updateBookmark trims and edits title url and folder atomically`() = runTest {
         val folderId = repository.createFolder("Destination", null)
         repository.toggle("https://old.example/", "Old")
@@ -241,44 +216,23 @@ class BookmarkRepositoryTest {
     fun `moving folders rejects cycles and accepts valid destinations`() = runTest {
         val parentId = repository.createFolder("Parent", parentId = null)
         val childId = repository.createFolder("Child", parentId = parentId)
+        val otherRootId = repository.createFolder("Other", parentId = null)
 
+        // Reject cycle (moving parent into its own descendant) and missing destination.
         repository.moveFolder(parentId, childId)
         assertNull(repository.folderById(parentId)?.parentId)
+        repository.moveFolder(parentId, 999_999L)
+        assertNull(repository.folderById(parentId)?.parentId)
+
+        // Move root folder into another root folder, then move child to root and back into nested folder.
+        repository.moveFolder(parentId, otherRootId)
+        assertEquals(otherRootId, repository.folderById(parentId)?.parentId)
 
         repository.moveFolder(childId, null)
         assertNull(repository.folderById(childId)?.parentId)
-    }
 
-    @Test
-    fun `manual folder movement swaps adjacent folders even when positions collide`() = runTest {
-        repository.createFolder("First", parentId = null)
-        repository.createFolder("Second", parentId = null)
-        val before = repository.observeFolders(null).first()
-
-        repository.swapFolderOrder(before[0], before[1])
-
-        assertEquals(
-            before.map { it.id }.reversed(),
-            repository.observeFolders(null).first().map { it.id },
-        )
-    }
-
-    @Test
-    fun `bookmark drag reorder supports arbitrary indices and clamps stale targets`() = runTest {
-        repeat(5) { index -> repository.toggle("https://$index.example/", "Item $index") }
-        val before = repository.observeBookmarksInFolder(null).first()
-        val movedId = before.first().id
-
-        repository.moveBookmarkToIndex(movedId, folderId = null, targetIndex = 3)
-        val movedDown = repository.observeBookmarksInFolder(null).first()
-        assertEquals(movedId, movedDown[3].id)
-        assertEquals(before.drop(1).take(3).map { it.id }, movedDown.take(3).map { it.id })
-
-        repository.moveBookmarkToIndex(movedId, folderId = null, targetIndex = -100)
-        assertEquals(movedId, repository.observeBookmarksInFolder(null).first().first().id)
-
-        repository.moveBookmarkToIndex(movedId, folderId = null, targetIndex = Int.MAX_VALUE)
-        assertEquals(movedId, repository.observeBookmarksInFolder(null).first().last().id)
+        repository.moveFolder(childId, parentId)
+        assertEquals(parentId, repository.folderById(childId)?.parentId)
     }
 
     @Test
@@ -305,35 +259,6 @@ class BookmarkRepositoryTest {
             listOf("folder:$firstFolderId", "bookmark:$bookmarkId", "folder:$secondFolderId"),
             mixed,
         )
-    }
-
-    @Test
-    fun `bookmark reorder never crosses folder boundaries`() = runTest {
-        val folderId = repository.createFolder("Folder", parentId = null)
-        repeat(3) { index -> repository.toggle("https://root-$index.example/", "Root $index") }
-        repository.toggle("https://nested.example/", "Nested")
-        val nested = repository.byUrl("https://nested.example/")!!
-        repository.moveBookmark(nested.id, folderId)
-        val roots = repository.observeBookmarksInFolder(null).first()
-
-        repository.moveBookmarkToIndex(roots.last().id, folderId = null, targetIndex = 0)
-
-        assertEquals(nested.id, repository.observeBookmarksInFolder(folderId).first().single().id)
-        assertEquals(roots.last().id, repository.observeBookmarksInFolder(null).first().first().id)
-    }
-
-    @Test
-    fun `folder drag reorder only changes siblings`() = runTest {
-        val parentId = repository.createFolder("Parent", parentId = null)
-        repeat(3) { index -> repository.createFolder("Root $index", parentId = null) }
-        val childId = repository.createFolder("Child", parentId = parentId)
-        val roots = repository.observeFolders(null).first()
-        val movedId = roots.first().id
-
-        repository.moveFolderToIndex(movedId, parentId = null, targetIndex = roots.lastIndex)
-
-        assertEquals(movedId, repository.observeFolders(null).first().last().id)
-        assertEquals(childId, repository.observeFolders(parentId).first().single().id)
     }
 
     @Test
@@ -372,7 +297,7 @@ class BookmarkRepositoryTest {
             assertNull(repository.byUrl(url))
         }
         assertEquals(0, dao.count())
-        assertTrue(repository.observeBookmarks("").first().isEmpty())
+        assertTrue(repository.observeBookmarksInFolder(null).first().isEmpty())
     }
 
     @Test
@@ -419,7 +344,7 @@ class BookmarkRepositoryTest {
         val start = CyclicBarrier(2)
         val edit = async(Dispatchers.IO) {
             start.await()
-            repository.updateTitle(existing.id, "New")
+            repository.updateBookmark(existing.id, "New", existing.url, existing.folderId)
         }
         val delete = async(Dispatchers.IO) {
             start.await()

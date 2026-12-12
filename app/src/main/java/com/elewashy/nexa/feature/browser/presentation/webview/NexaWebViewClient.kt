@@ -365,15 +365,6 @@ class NexaWebViewClient(
         errorTracker.onError(pageError)
     }
 
-    override fun onReceivedHttpError(
-        view: WebView,
-        request: WebResourceRequest,
-        errorResponse: WebResourceResponse,
-    ) {
-        super.onReceivedHttpError(view, request, errorResponse)
-        // Intentionally not reported: the server renders its own page for HTTP 4xx/5xx.
-    }
-
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
         Log.w(TAG, "Cancelling navigation due to SSL error: ${error.url}")
         // Never proceed past a certificate failure (WebView security guidance).

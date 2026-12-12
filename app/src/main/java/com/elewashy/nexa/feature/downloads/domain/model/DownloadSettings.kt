@@ -1,10 +1,8 @@
 package com.elewashy.nexa.feature.downloads.domain.model
 
-/** Stable limits derived from the engine's worst case of 16 HTTP segments per file. */
+/** Stable concurrency and speed limits sized to the engine's 32-request dispatcher. */
 object DownloadSettingsDefaults {
     const val DEFAULT_CONCURRENT_DOWNLOADS = 3
-
-    /** 5 × 16 segments = 80 requests, leaving 16 slots in the engine's 96-request dispatcher. */
     const val MAX_CONCURRENT_DOWNLOADS = 5
     const val MIN_CONCURRENT_DOWNLOADS = 1
     const val UNLIMITED_SPEED_BYTES_PER_SECOND = 0L
@@ -118,9 +116,9 @@ object DownloadFileClassifier {
 
     private const val APK_MIME = "application/vnd.android.package-archive"
     private const val PDF_MIME = "application/pdf"
-    private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mkv", "webm", "avi", "mov", "3gp")
+    private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mkv", "webm", "avi", "mov", "3gp", "flv", "ts")
     private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac", "wav", "flac", "ogg", "opus")
-    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "avif", "heic")
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "avif", "heic", "bmp", "svg")
     private val ARCHIVE_EXTENSIONS = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz")
     private val ARCHIVE_MIMES = setOf(
         "application/zip",

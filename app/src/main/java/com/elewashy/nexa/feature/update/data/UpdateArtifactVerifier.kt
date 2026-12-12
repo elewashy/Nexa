@@ -67,9 +67,12 @@ object UpdateArtifactVerifier {
             }
         }
 
-        // Single-entry file without a filename: accept its only hash.
+        // Single-entry file without a filename: accept its only bare hash, but reject a line
+        // that explicitly names a different file.
         if (lines.size == 1) {
-            return SHA256_REGEX.find(lines[0])?.value?.lowercase()
+            val hash = SHA256_REGEX.find(lines[0])?.value ?: return null
+            val remainder = lines[0].removePrefix(hash).trim().removePrefix("*").trim()
+            if (remainder.isEmpty()) return hash.lowercase()
         }
         return null
     }
@@ -91,7 +94,7 @@ object UpdateArtifactVerifier {
             }
             val signingInfo = info.signingInfo ?: return emptySet()
             val signers = signingInfo.apkContentsSigners.orEmpty().toMutableList()
-            if (signingInfo.hasMultipleSigners()) {
+            if (signingInfo.hasPastSigningCertificates()) {
                 signingInfo.signingCertificateHistory?.let { signers.addAll(it) }
             }
             signers.mapTo(mutableSetOf()) { it.hashHex() }

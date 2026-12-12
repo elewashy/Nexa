@@ -8,8 +8,8 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.serialization.NavBackStackSerializer
-import com.elewashy.nexa.feature.settings.presentation.settings.BrowserNavigationPositionRoute
-import com.elewashy.nexa.feature.settings.presentation.settings.CustomizeThemeScreen
+import com.elewashy.nexa.feature.settings.presentation.BrowserNavigationPositionRoute
+import com.elewashy.nexa.feature.settings.presentation.CustomizeThemeScreen
 import com.elewashy.nexa.ui.navigation.NexaNavDisplay
 import kotlinx.serialization.Serializable
 

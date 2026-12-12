@@ -268,16 +268,6 @@ fun HostText(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** Icon + text status line, used for warnings in rows. */
-@Composable
-fun StatusLine(icon: ImageVector, text: String, modifier: Modifier = Modifier) {
-    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
-        Spacer(Modifier.width(6.dp))
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-    }
-}
-
 fun RuleKind.labelRes(): Int = when (this) {
     RuleKind.Block -> R.string.adblock_rule_kind_block
     RuleKind.ImportantBlock -> R.string.adblock_rule_kind_important
@@ -307,8 +297,11 @@ fun FilterListCategory.labelRes(): Int = when (this) {
 fun formatBytes(context: android.content.Context, bytes: Long): String =
     android.text.format.Formatter.formatShortFileSize(context, bytes.coerceAtLeast(0L))
 
+private val localizedDateFormatters = java.util.concurrent.ConcurrentHashMap<Locale, java.time.format.DateTimeFormatter>()
+
 /** Localized medium date ("Oct 5, 2026"). */
 fun formatLocalDate(date: java.time.LocalDate, locale: Locale): String =
-    java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM)
-        .withLocale(locale)
-        .format(date)
+    localizedDateFormatters.computeIfAbsent(locale) {
+        java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM)
+            .withLocale(it)
+    }.format(date)

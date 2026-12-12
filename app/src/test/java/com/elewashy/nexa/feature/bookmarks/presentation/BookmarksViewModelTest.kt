@@ -155,7 +155,7 @@ class BookmarksViewModelTest {
         viewModel.undoState.filter { it.count == 2 }.first()
 
         viewModel.undo()
-        repository.observeBookmarks("").filter { it.size == 2 }.first()
+        repository.observeBookmarksInFolder(null).filter { it.size == 2 }.first()
 
         assertNotNull(repository.byUrl(first.url))
         assertNotNull(repository.byUrl(second.url))

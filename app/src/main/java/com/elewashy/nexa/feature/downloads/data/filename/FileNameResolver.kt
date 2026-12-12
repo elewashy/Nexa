@@ -16,8 +16,7 @@ object FileNameResolver {
             ?: url.toHttpUrlOrNull()?.pathSegments?.lastOrNull()?.takeIf { it.isNotEmpty() }
             ?: "download"
 
-    @Suppress("UNUSED_PARAMETER")
-    fun sanitise(originalName: String, contentType: String?): String {
+    fun sanitise(originalName: String): String {
         val safe = originalName.map { if (it == '/' || it == '\\' || it.code < 32 || it.code == 127) '_' else it }.joinToString("")
         val name = safe.takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "download"
         if (name.toByteArray(Charsets.UTF_8).size <= MAX_NAME_BYTES) return name
@@ -37,28 +36,31 @@ object FileNameResolver {
     }
 
     fun sanitiseWithForcedExtension(originalName: String, forcedExtension: String): String {
-        val name = sanitise(originalName, null)
+        val name = sanitise(originalName)
         val extension = forcedExtension.trimStart('.').filter(Char::isLetterOrDigit)
         require(extension.isNotEmpty()) { "Invalid extension" }
         val dot = name.lastIndexOf('.')
-        return sanitise((if (dot > 0) name.substring(0, dot) else name) + ".$extension", null)
+        return sanitise((if (dot > 0) name.substring(0, dot) else name) + ".$extension")
     }
 
     fun uniqueName(directory: File, fileName: String, reservedNames: Set<String> = emptySet()): String {
         fun taken(name: String) = name in reservedNames || File(directory, name).exists() || File(directory, "$name.part").exists()
         if (!taken(fileName)) return fileName
         val dot = fileName.lastIndexOf('.').takeIf { it > 0 } ?: fileName.length
-        val base = fileName.substring(0, dot)
-        val extension = fileName.substring(dot)
+        val extension = fileName.substring(dot).takeIf { it.toByteArray(Charsets.UTF_8).size < 64 }.orEmpty()
+        val base = fileName.substring(0, fileName.length - extension.length)
         var index = 1L
         while (true) {
             val suffix = "_$index"
-            val candidate = sanitise(base + suffix + extension, null)
+            val candidate = sanitise(base + suffix + extension)
             // Leave room for the suffix even at the filesystem byte limit.
             val bounded = if (candidate.endsWith(suffix + extension)) candidate else {
                 var shortened = base
-                while ((shortened + suffix + extension).toByteArray().size > MAX_NAME_BYTES) shortened = shortened.dropLast(Character.charCount(shortened.codePointBefore(shortened.length)))
-                shortened + suffix + extension
+                val tailBytes = (suffix + extension).toByteArray(Charsets.UTF_8).size
+                while (shortened.isNotEmpty() && shortened.toByteArray(Charsets.UTF_8).size + tailBytes > MAX_NAME_BYTES) {
+                    shortened = shortened.dropLast(Character.charCount(shortened.codePointBefore(shortened.length)))
+                }
+                sanitise(shortened + suffix + extension)
             }
             if (!taken(bounded)) return bounded
             index++

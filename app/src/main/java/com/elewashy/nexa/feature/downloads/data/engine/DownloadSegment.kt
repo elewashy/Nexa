@@ -36,4 +36,4 @@ data class DownloadSegment(
     val effectiveDownloadedBytes get() = if (totalBytes >= 0) minOf(downloadedBytes, totalBytes) else downloadedBytes
 }
 
-enum class SegmentStatus { PENDING, DOWNLOADING, COMPLETED, FAILED, PAUSED }
+enum class SegmentStatus { PENDING, DOWNLOADING, COMPLETED }

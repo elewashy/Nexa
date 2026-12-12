@@ -24,11 +24,24 @@ import kotlinx.coroutines.withContext
  * there is no quality loss and transparency survives. On Android 10+ the entry stays
  * `IS_PENDING` until fully written, so other apps never observe a partial file.
  */
+/** Why an inline image is being saved; determines the gallery filename prefix. */
+enum class InlineImagePurpose(internal val filePrefix: String) {
+    SAVE("Nexa_Image"),
+    SHARE("Nexa_Share"),
+}
+
 @Singleton
 class InlineImageRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+
+    /** Saves the image for [purpose]; returns its content URI, or `null` on failure. */
+    suspend fun saveToGallery(
+        dataUrl: String,
+        purpose: InlineImagePurpose,
+        timestampMillis: Long = System.currentTimeMillis(),
+    ): Uri? = saveToGallery(dataUrl, "${purpose.filePrefix}_$timestampMillis")
 
     /** Saves the image under [baseName]; returns its content URI, or `null` on failure. */
     suspend fun saveToGallery(dataUrl: String, baseName: String): Uri? =

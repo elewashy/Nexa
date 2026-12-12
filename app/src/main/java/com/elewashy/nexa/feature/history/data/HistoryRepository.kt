@@ -22,8 +22,7 @@ interface HistoryRepository {
     suspend fun frequentSuggestions(limit: Int): List<HistorySuggestion>
     suspend fun searchSuggestions(query: String, limit: Int): List<HistorySuggestion>
 
-    /** Records a committed main-frame navigation; non-http(s) URLs ignored. */
-    /** Returns the inserted visit identity, or null when suppressed/invalid. */
+    /** Records a committed main-frame navigation (non-http(s) URLs ignored) and returns its visit id, or null. */
     suspend fun recordVisit(url: String?, isReload: Boolean): Long?
 
     /** Updates the exact visit produced by [recordVisit]. */

@@ -84,9 +84,13 @@ fun FilterUpdateOutcome.message(resources: Resources): String = when (this) {
     FilterUpdateOutcome.Failed -> resources.getString(R.string.adblock_filters_update_error)
 }
 
+private val dateTimePatternCache = java.util.concurrent.ConcurrentHashMap<Pair<Locale, Boolean>, String>()
+
 /** Localized short date + time ("Oct 5, 18:30" / "5 oct., 18:30"), honouring the 12/24-hour setting. */
 fun formatDateTime(context: Context, millis: Long, locale: Locale): String {
-    val skeleton = if (DateFormat.is24HourFormat(context)) "MMMdHm" else "MMMdhma"
-    val pattern = DateFormat.getBestDateTimePattern(locale, skeleton)
+    val is24Hour = DateFormat.is24HourFormat(context)
+    val pattern = dateTimePatternCache.computeIfAbsent(locale to is24Hour) { (loc, use24) ->
+        DateFormat.getBestDateTimePattern(loc, if (use24) "MMMdHm" else "MMMdhma")
+    }
     return SimpleDateFormat(pattern, locale).format(Date(millis))
 }

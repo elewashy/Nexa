@@ -22,7 +22,7 @@ Medium and expanded windows (600dp and wider, in either orientation) render Chro
 model instead of a side rail: a horizontal strip of the current mode's tabs above the address row.
 Compact windows keep the bottom or top bar and their tab counter, so the two layouts never compete
 for the same gesture. `AdaptiveLayoutInfo.useTabbedBrowserChrome` is the single breakpoint decision;
-`MainActivity` only chooses which chrome composable to draw.
+`BrowserScreen` only chooses which chrome composable to draw.
 
 `BrowserDesktopNavBar` owns both rows and the progress line. Its tab strip is driven by
 `BrowserNavBarState.tabs`, a metadata-only `BrowserTabChip` projection of the workspace that the
@@ -66,7 +66,7 @@ distinguished by `BrowsingMode`; they never cross the Room boundary. Create, swi
 reorder, URL, and title mutations therefore share one set of rules rather than parallel UI logic. Reorder UI keeps
 only a temporary stable-id order; current repository membership and metadata always win during rendering.
 
-`MainActivity` owns runtime WebViews, keyed by tab identity. A WebView is created only when its tab first becomes
+`BrowserWebViewPool` owns runtime WebViews, keyed by tab identity. A WebView is created only when its tab first becomes
 active; cards never create WebViews. Only one WebView is attached and resumed. A small access-ordered pool retains
 at most four materialized renderers; older background renderers are destroyed without deleting their metadata or
 preview and are recreated from their safe committed URL when selected. Any memory-trim callback reduces the pool

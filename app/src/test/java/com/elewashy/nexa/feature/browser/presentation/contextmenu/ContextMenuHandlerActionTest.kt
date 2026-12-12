@@ -4,7 +4,7 @@ import android.content.Context
 import android.webkit.WebView
 import androidx.test.core.app.ApplicationProvider
 import com.elewashy.nexa.R
-import com.elewashy.nexa.feature.tabs.domain.model.BrowsingMode
+import com.elewashy.nexa.feature.browser.domain.tabs.model.BrowsingMode
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -79,13 +79,21 @@ class ContextMenuHandlerActionTest {
     }
 
     @Test
-    fun `an inline image is shown, not opened`() {
+    fun `an inline image is shown, saved, and shared via inline commands`() {
         val dataUrl = "data:image/png;base64,iVBORw0KGgo="
         val target = BrowserContextMenuTarget.Image(ImageInfo(dataUrl))
 
         assertEquals(
             ContextMenuCommand.ShowInlineImage(dataUrl),
             start(ContextMenuAction.VIEW_IMAGE, target),
+        )
+        assertEquals(
+            ContextMenuCommand.SaveInlineImage(dataUrl),
+            start(ContextMenuAction.SAVE_IMAGE, target),
+        )
+        assertEquals(
+            ContextMenuCommand.ShareInlineImage(dataUrl),
+            start(ContextMenuAction.SHARE, target),
         )
     }
 

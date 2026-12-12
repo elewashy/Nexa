@@ -9,8 +9,6 @@
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:navigationBarColor">@color/windowBackground</item>
         <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">true</item>
-        <item name="colorControlNormal">@color/textColorPrimary</item>
-        <item name="colorOnSurface">@color/textColorPrimary</item>
     </style>
 
     <!-- Splash screen theme (AndroidX SplashScreen API) -->

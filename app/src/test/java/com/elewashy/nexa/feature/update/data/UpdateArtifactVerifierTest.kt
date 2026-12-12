@@ -115,6 +115,12 @@ class UpdateArtifactVerifierTest {
     // contract it depends on is pinned by the tests above.
 
     @Test
+    fun `single entry file naming a different apk yields null`() {
+        assertNull(UpdateArtifactVerifier.parseExpectedSha256("$abcHash  other.apk\n", "Nexa.apk"))
+        assertNull(UpdateArtifactVerifier.parseExpectedSha256("$abcHash *other.apk\n", "Nexa.apk"))
+    }
+
+    @Test
     fun `comments and blank lines are ignored`() {
         val content = "# checksums\n\n$abcHash  Nexa.apk\n"
         assertEquals(abcHash, UpdateArtifactVerifier.parseExpectedSha256(content, "Nexa.apk"))

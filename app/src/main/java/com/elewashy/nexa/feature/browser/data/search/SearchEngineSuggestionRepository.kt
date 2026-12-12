@@ -26,9 +26,11 @@ class SearchEngineSuggestionRepository @Inject constructor(
     clientProvider: HttpClientProvider,
     private val appPreferences: AppPreferences,
 ) : SearchSuggestionRepository {
-    private val client = clientProvider.newBuilder()
-        .callTimeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .build()
+    private val client by lazy {
+        clientProvider.newBuilder()
+            .callTimeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
+    }
 
     override suspend fun suggestions(query: String, limit: Int): List<String> {
         val normalized = query.trim().take(MAX_QUERY_LENGTH)
@@ -59,16 +61,20 @@ class SearchEngineSuggestionRepository @Inject constructor(
             }
 
             override fun onResponse(call: Call, response: Response) {
-                response.use {
-                    val body = if (it.isSuccessful) {
-                        val source = it.body.source()
-                        source.request(MAX_RESPONSE_BYTES + 1L)
-                        if (source.buffer.size > MAX_RESPONSE_BYTES) null else source.buffer.clone().readUtf8()
-                    } else {
-                        null
+                val body = try {
+                    response.use {
+                        if (it.isSuccessful) {
+                            val source = it.body.source()
+                            source.request(MAX_RESPONSE_BYTES + 1L)
+                            if (source.buffer.size > MAX_RESPONSE_BYTES) null else source.buffer.clone().readUtf8()
+                        } else {
+                            null
+                        }
                     }
-                    if (continuation.isActive) continuation.resume(body)
+                } catch (_: IOException) {
+                    null
                 }
+                if (continuation.isActive) continuation.resume(body)
             }
         })
     }

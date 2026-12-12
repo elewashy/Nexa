@@ -305,7 +305,15 @@ class DownloadStore @Inject constructor(
         withContext(writerContext) {
             db.withTransaction {
                 val prunedIds = dao.completedIdsBeyondKeep(keep)
-                if (prunedIds.isNotEmpty()) dao.deleteByIds(prunedIds)
+                if (prunedIds.isNotEmpty()) {
+                    dao.deleteByIds(prunedIds)
+                    val prunedSet = prunedIds.toSet()
+                    dirty.removeAll(prunedSet)
+                    failedUpserts.removeAll(prunedSet)
+                    pendingDeletes.removeAll(prunedSet)
+                    failedDeletes.removeAll(prunedSet)
+                    recordSuccessIfRecovered()
+                }
                 prunedIds
             }
         }

@@ -1,10 +1,12 @@
 package com.elewashy.nexa.ui.theme
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.os.Build
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.darkColorScheme
@@ -12,8 +14,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
@@ -21,7 +22,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.elewashy.nexa.core.storage.AppPreferences
+import com.elewashy.nexa.core.storage.ThemeAppearance
 import com.elewashy.nexa.core.storage.ThemeModeSeed
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
@@ -30,6 +33,8 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 private val LightColorScheme = lightColorScheme(
     primary = LightPrimary,
@@ -153,83 +158,106 @@ private fun rememberAppPreferences(): AppPreferences {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun NexaTheme(
-    darkTheme: Boolean = isAppInDarkTheme(),
+    darkTheme: Boolean? = null,
     dynamicColor: Boolean? = null,
     pureBlack: Boolean? = null,
     selectedThemeColor: Color? = null,
+    configureSystemBars: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
 
-    val prefs = rememberAppPreferences()
-    val seededThemeSettings = remember { ThemeModeSeed.readThemeSettings(context) }
-    val themeSettings by prefs.settings.collectAsStateWithLifecycle(initialValue = seededThemeSettings)
-    val useDynamicColor = dynamicColor ?: themeSettings.dynamicColor
-    val usePureBlack = pureBlack ?: themeSettings.pureBlack
-    val seedColor = selectedThemeColor ?: Color(themeSettings.selectedThemeColor)
-
-    val colorScheme = when {
-        seedColor == DefaultThemeColor && useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val needsPrefs = darkTheme == null || dynamicColor == null || pureBlack == null || selectedThemeColor == null
+    val appearance = if (needsPrefs) {
+        val prefs = rememberAppPreferences()
+        val seededAppearance = remember { ThemeModeSeed.readThemeAppearance(context) }
+        val appearanceFlow = remember(prefs) {
+            prefs.settings
+                .map {
+                    ThemeAppearance(
+                        themeMode = it.themeMode,
+                        dynamicColor = it.dynamicColor,
+                        pureBlack = it.pureBlack,
+                        selectedThemeColor = it.selectedThemeColor,
+                    )
+                }
+                .distinctUntilChanged()
         }
-        seedColor == DefaultThemeColor -> if (darkTheme) DarkColorScheme else LightColorScheme
+        val collected by appearanceFlow.collectAsStateWithLifecycle(initialValue = seededAppearance)
+        collected
+    } else {
+        null
+    }
+
+    val isDarkTheme = darkTheme ?: resolveDarkTheme(appearance!!.themeMode, configuration)
+    val useDynamicColor = dynamicColor ?: appearance!!.dynamicColor
+    val usePureBlack = pureBlack ?: appearance!!.pureBlack
+    val seedColor = selectedThemeColor ?: Color(appearance!!.selectedThemeColor)
+
+    val baseScheme = when {
+        seedColor == DefaultThemeColor && useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            remember(context, isDarkTheme, configuration.uiMode) {
+                if (isDarkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            }
+        }
+        seedColor == DefaultThemeColor -> if (isDarkTheme) DarkColorScheme else LightColorScheme
         else -> rememberDynamicColorScheme(
             seedColor = seedColor,
-            isDark = darkTheme,
+            isDark = isDarkTheme,
             specVersion = ColorSpec.SpecVersion.SPEC_2025,
             style = PaletteStyle.TonalSpot,
         )
-    }.let { scheme ->
-        if (darkTheme && usePureBlack) {
-            scheme.pureBlack()
-        } else {
-            scheme
-        }
+    }
+    val colorScheme = remember(baseScheme, isDarkTheme, usePureBlack) {
+        if (isDarkTheme && usePureBlack) baseScheme.pureBlack() else baseScheme
     }
 
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val activity = view.context as Activity
-            WindowCompat.setDecorFitsSystemWindows(activity.window, false)
-            val controller = WindowCompat.getInsetsController(activity.window, view)
-            controller.isAppearanceLightStatusBars = !darkTheme
-            controller.isAppearanceLightNavigationBars = !darkTheme
+    if (configureSystemBars) {
+        val view = LocalView.current
+        if (!view.isInEditMode) {
+            LaunchedEffect(view, isDarkTheme) {
+                val activity = view.context.findActivity() ?: return@LaunchedEffect
+                WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+                val controller = WindowCompat.getInsetsController(activity.window, view)
+                controller.isAppearanceLightStatusBars = !isDarkTheme
+                controller.isAppearanceLightNavigationBars = !isDarkTheme
+            }
         }
     }
 
     MaterialExpressiveTheme(
         colorScheme = colorScheme,
         typography = NexaTypography,
-        // Standard Material motion is intentionally restrained for a browser: it keeps menus,
-        // snackbars, dialogs, and controls responsive on low-end devices while Compose still
-        // honors the system animator-duration accessibility setting.
+        // Standard Material motion stays responsive on low-end devices while honoring animator scale.
         motionScheme = MotionScheme.standard(),
         content = content,
     )
 }
 
-/**
- * Resolves whether the app is currently in dark mode from Compose-owned
- * persisted theme state.
- */
 @Composable
 fun isAppInDarkTheme(): Boolean {
     val configuration = LocalConfiguration.current
     val context = LocalContext.current
     val prefs = rememberAppPreferences()
-    // Synchronous SharedPrefs seed: DataStore is async, so without it the
-    // first frame would render with SYSTEM and flash on the first emission.
-    val seededThemeSettings = remember { ThemeModeSeed.readThemeSettings(context) }
-    val themeSettings by prefs.settings.collectAsStateWithLifecycle(initialValue = seededThemeSettings)
+    val seededThemeMode = remember { ThemeModeSeed.readThemeAppearance(context).themeMode }
+    val themeMode by prefs.themeMode.collectAsStateWithLifecycle(initialValue = seededThemeMode)
+    return resolveDarkTheme(themeMode, configuration)
+}
 
-    return when (AppTheme.fromPreferenceValue(themeSettings.themeMode)) {
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun resolveDarkTheme(themeMode: Int, configuration: Configuration): Boolean =
+    when (AppTheme.fromPreferenceValue(themeMode)) {
         AppTheme.DARK -> true
         AppTheme.LIGHT -> false
         AppTheme.SYSTEM ->
             (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     }
-}
 
 private fun ColorScheme.pureBlack(): ColorScheme = copy(
     background = Color.Black,

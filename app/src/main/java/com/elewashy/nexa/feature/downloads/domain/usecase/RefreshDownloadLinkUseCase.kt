@@ -1,9 +1,9 @@
 package com.elewashy.nexa.feature.downloads.domain.usecase
 
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
-import com.elewashy.nexa.feature.share.data.VideoExtractorRepository
-import com.elewashy.nexa.feature.share.domain.model.ExtractionError
-import com.elewashy.nexa.feature.share.domain.model.MediaLabel
+import com.elewashy.nexa.feature.media.data.VideoExtractorRepository
+import com.elewashy.nexa.feature.media.domain.model.ExtractionError
+import com.elewashy.nexa.feature.media.domain.model.MediaLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout

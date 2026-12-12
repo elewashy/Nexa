@@ -54,12 +54,32 @@ class FilterRequest private constructor(
             // folding can change length, in which case the lowercase form wins.
             val rawUrl = if (lower.length == bounded.length) bounded else lower
             val schemeEnd = lower.indexOf("://")
-            if (schemeEnd <= 0) return null
-            val scheme = lower.substring(0, schemeEnd)
-            if (scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss") return null
-            val host = Hostnames.hostOf(lower) ?: return null
-            val hostStart = lower.indexOf(host, schemeEnd + 3)
-            if (hostStart == -1) return null
+            if (!isSupportedScheme(lower, schemeEnd)) return null
+            var authorityStart = schemeEnd + 3
+            var authorityEnd = lower.length
+            for (i in authorityStart until lower.length) {
+                val c = lower[i]
+                if (c == '/' || c == '?' || c == '#') {
+                    authorityEnd = i
+                    break
+                }
+            }
+            val at = lower.lastIndexOf('@', authorityEnd - 1)
+            if (at >= authorityStart) authorityStart = at + 1
+            if (authorityStart >= authorityEnd) return null
+            var hostEnd = authorityEnd
+            if (lower[authorityStart] == '[') {
+                val close = lower.indexOf(']', authorityStart)
+                if (close == -1 || close >= authorityEnd) return null
+                hostEnd = close + 1
+            } else {
+                val colon = lower.indexOf(':', authorityStart)
+                if (colon in authorityStart until authorityEnd) hostEnd = colon
+            }
+            while (hostEnd > authorityStart && lower[hostEnd - 1] == '.') hostEnd--
+            if (hostEnd <= authorityStart) return null
+            val hostStart = authorityStart
+            val host = lower.substring(hostStart, hostEnd)
             val hostContext = HostContext.of(host, resolver)
             val pageContext = pageContextOverride
                 ?: pageHost?.takeIf { it.isNotEmpty() }?.let { HostContext.of(it, resolver) }
@@ -70,7 +90,7 @@ class FilterRequest private constructor(
                 url = lower,
                 host = host,
                 hostStart = hostStart,
-                hostEnd = hostStart + host.length,
+                hostEnd = hostEnd,
                 type = type,
                 exceptionTypes = type or alternativeTypes,
                 method = Method.fromName(method).takeIf { it != 0 } ?: Method.GET,
@@ -78,6 +98,14 @@ class FilterRequest private constructor(
                 pageContext = pageContext,
                 isThirdParty = thirdParty,
             )
+        }
+
+        private fun isSupportedScheme(lower: String, schemeEnd: Int): Boolean = when (schemeEnd) {
+            2 -> lower.regionMatches(0, "ws", 0, 2)
+            3 -> lower.regionMatches(0, "wss", 0, 3)
+            4 -> lower.regionMatches(0, "http", 0, 4)
+            5 -> lower.regionMatches(0, "https", 0, 5)
+            else -> false
         }
 
         private fun isThirdParty(request: HostContext, page: HostContext): Boolean {

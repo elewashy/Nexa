@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import com.elewashy.nexa.R
 import com.elewashy.nexa.core.util.SafeUrls
 import com.elewashy.nexa.feature.browser.data.image.DataUrlImage
-import com.elewashy.nexa.feature.tabs.domain.model.BrowsingMode
+import com.elewashy.nexa.feature.browser.domain.tabs.model.BrowsingMode
 import com.elewashy.nexa.ui.icons.Add
 import com.elewashy.nexa.ui.icons.Download
 import com.elewashy.nexa.ui.icons.Incognito

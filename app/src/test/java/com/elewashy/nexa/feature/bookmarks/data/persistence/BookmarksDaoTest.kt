@@ -41,19 +41,6 @@ class BookmarksDaoTest {
         BookmarkEntity(url = url, title = title, createdAt = createdAt, updatedAt = createdAt)
 
     @Test
-    fun `observeAll streams newest first`() = runTest {
-        dao.insert(bookmark("https://a.example/", createdAt = 100))
-        dao.insert(bookmark("https://b.example/", createdAt = 300))
-        dao.insert(bookmark("https://c.example/", createdAt = 200))
-
-        val rows = dao.observeAll().first()
-        assertEquals(
-            listOf("https://b.example/", "https://c.example/", "https://a.example/"),
-            rows.map { it.url }
-        )
-    }
-
-    @Test
     fun `duplicate url insert is ignored, never thrown`() = runTest {
         dao.insert(bookmark("https://a.example/"))
         // IGNORE, not ABORT: a racing toggle/undo for the same URL resolves
@@ -61,31 +48,6 @@ class BookmarksDaoTest {
         val rowId = dao.insert(bookmark("https://a.example/"))
         assertEquals(-1L, rowId)
         assertEquals(1, dao.count())
-    }
-
-    @Test
-    fun `observeSearch matches url and title`() = runTest {
-        dao.insert(bookmark("https://kotlinlang.org/", title = "Kotlin"))
-        dao.insert(bookmark("https://example.com/", title = "Docs about kotlin"))
-        dao.insert(bookmark("https://other.net/", title = "Unrelated"))
-
-        val rows = dao.observeSearch("%kotlin%").first()
-        assertEquals(2, rows.size)
-        assertTrue(rows.all { it.url != "https://other.net/" })
-    }
-
-    @Test
-    fun `updateTitle bumps the title and updated_at only`() = runTest {
-        val id = dao.insert(bookmark("https://a.example/", title = "Old", createdAt = 100))
-
-        val changed = dao.updateTitle(id, "New", updatedAt = 555)
-
-        assertEquals(1, changed)
-        val row = dao.byId(id)
-        assertNotNull(row)
-        assertEquals("New", row!!.title)
-        assertEquals(555L, row.updatedAt)
-        assertEquals(100L, row.createdAt)
     }
 
     @Test

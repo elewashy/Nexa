@@ -1,10 +1,8 @@
 package com.elewashy.nexa.feature.browser.presentation.contextmenu
 
-import com.elewashy.nexa.feature.tabs.domain.model.BrowsingMode
+import com.elewashy.nexa.feature.browser.domain.tabs.model.BrowsingMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith

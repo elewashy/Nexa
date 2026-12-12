@@ -41,6 +41,10 @@ class DownloadSettingsViewModel @Inject constructor(
             initialValue = null,
         )
 
+    fun setLayout(layout: DownloadManagerLayout) {
+        viewModelScope.launch { preferences.setDownloadManagerLayout(layout.storedValue) }
+    }
+
     fun setMaxConcurrentDownloads(value: Int) {
         viewModelScope.launch { preferences.setMaxConcurrentDownloads(value) }
     }

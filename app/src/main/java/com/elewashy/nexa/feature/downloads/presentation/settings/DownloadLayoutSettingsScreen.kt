@@ -46,16 +46,16 @@ import com.elewashy.nexa.ui.icons.VideoFile
 @Composable
 fun DownloadLayoutSettingsRoute(
     onBackClick: () -> Unit,
-    viewModel: DownloadLayoutViewModel = hiltViewModel(),
+    viewModel: DownloadSettingsViewModel = hiltViewModel(),
 ) {
-    val presentation by viewModel.presentation.collectAsStateWithLifecycle()
-    val loadedPresentation = presentation
-    if (loadedPresentation == null) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val loadedState = state
+    if (loadedState == null) {
         SettingsLoadingContent()
         return
     }
     DownloadLayoutSettingsScreen(
-        selectedLayout = loadedPresentation.layout,
+        selectedLayout = loadedState.layout,
         onLayoutSelected = viewModel::setLayout,
         onBackClick = onBackClick,
     )

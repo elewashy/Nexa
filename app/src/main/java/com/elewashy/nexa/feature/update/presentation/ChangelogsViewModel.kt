@@ -7,7 +7,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.elewashy.nexa.feature.update.data.UpdateRepository
-import com.elewashy.nexa.feature.update.domain.ChangelogsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -29,9 +28,7 @@ class ChangelogsViewModel @Inject constructor(
         viewModelScope.launch {
             uiState = ChangelogsUiState.Loading
             uiState = try {
-                val releases = ChangelogsRepository(updateRepository, includePrereleases = false)
-                    .getReleases()
-                ChangelogsUiState.Loaded(releases)
+                ChangelogsUiState.Loaded(updateRepository.getReleases(includePrereleases = false))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

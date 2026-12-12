@@ -24,9 +24,7 @@ data class FilterListGroup(val category: FilterListCategory, val lists: List<Fil
 data class FilterListsUiState(
     val groups: List<FilterListGroup>,
     val status: AdBlockStatus,
-) {
-    val enabledCount: Int get() = groups.sumOf { group -> group.lists.count { it.enabled } }
-}
+)
 
 /** Messages shown once as a snackbar. */
 sealed interface FilterListsMessage {
@@ -78,12 +76,20 @@ class FilterListsViewModel @Inject constructor(
         }
     }
 
+    private var importing = false
+
     /** Validates and imports [url]; downloading starts automatically once the list is selected. */
     fun import(url: String) {
+        if (importing) return
+        importing = true
         viewModelScope.launch {
-            val result = filterListRepository.import(url)
-            _importResult.value = result
-            if (result is FilterListRepository.ImportResult.Added) _message.value = FilterListsMessage.Imported
+            try {
+                val result = filterListRepository.import(url)
+                _importResult.value = result
+                if (result is FilterListRepository.ImportResult.Added) _message.value = FilterListsMessage.Imported
+            } finally {
+                importing = false
+            }
         }
     }
 

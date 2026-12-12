@@ -48,7 +48,7 @@
 
 # Keep all model classes used with Gson (field names must be preserved)
 -keep class com.elewashy.nexa.feature.downloads.domain.model.** { *; }
--keep class com.elewashy.nexa.feature.share.domain.model.** { *; }
+-keep class com.elewashy.nexa.feature.media.domain.model.** { *; }
 
 # ================================
 # OkHttp 5.x

@@ -1,13 +1,14 @@
 package com.elewashy.nexa.feature.adblock.presentation
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
@@ -29,6 +30,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -49,8 +51,6 @@ import com.elewashy.nexa.feature.adblock.presentation.components.adBlockListWidt
 import com.elewashy.nexa.feature.adblock.presentation.components.labelRes
 import com.elewashy.nexa.feature.adblock.presentation.components.message
 import com.elewashy.nexa.feature.adblock.presentation.components.rememberCountFormat
-import com.elewashy.nexa.ui.components.settings.ListSection
-import com.elewashy.nexa.ui.components.settings.SettingsListItem
 import com.elewashy.nexa.ui.icons.Add
 import com.elewashy.nexa.ui.icons.Check
 import com.elewashy.nexa.ui.icons.Close
@@ -77,16 +77,20 @@ fun FilterListsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var showImport by rememberSaveable { mutableStateOf(false) }
     var removeKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var regionalExpanded by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(message) {
         val current = message ?: return@LaunchedEffect
-        viewModel.onMessageShown()
-        val text = when (current) {
-            is FilterListsMessage.Update -> current.outcome.message(resources)
-            FilterListsMessage.Imported -> resources.getString(R.string.adblock_import_added)
-            FilterListsMessage.Removed -> resources.getString(R.string.adblock_list_removed)
+        try {
+            val text = when (current) {
+                is FilterListsMessage.Update -> current.outcome.message(resources)
+                FilterListsMessage.Imported -> resources.getString(R.string.adblock_import_added)
+                FilterListsMessage.Removed -> resources.getString(R.string.adblock_list_removed)
+            }
+            snackbarHostState.showSnackbar(text)
+        } finally {
+            viewModel.onMessageShown()
         }
-        snackbarHostState.showSnackbar(text)
     }
 
     val loaded = state
@@ -96,6 +100,7 @@ fun FilterListsScreen(
         title = stringResource(R.string.adblock_filter_lists),
         onBackClick = onBackClick,
         snackbarHostState = snackbarHostState,
+        itemSpacing = ListItemDefaults.SegmentedGap,
         actions = {
             if (busy) {
                 LoadingIndicator(modifier = Modifier.padding(horizontal = 12.dp).size(24.dp))
@@ -116,16 +121,73 @@ fun FilterListsScreen(
                     }
                 }
                 for (group in ui.groups) {
-                    item(key = "group:" + group.category.name) {
-                        FilterListGroupSection(
-                            group = group,
-                            onToggle = viewModel::setEnabled,
-                            onRemove = { removeKey = it },
+                    val collapsible = group.category == FilterListCategory.Regional
+                    val visible = if (collapsible && !regionalExpanded) {
+                        group.lists.filter { it.enabled }
+                    } else {
+                        group.lists
+                    }
+                    val hidden = group.lists.size - visible.size
+                    val showToggle = collapsible && (hidden > 0 || regionalExpanded)
+                    val rowCount = visible.size + if (showToggle) 1 else 0
+
+                    item(key = "header:${group.category.name}") {
+                        Text(
+                            text = stringResource(group.category.labelRes()),
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier
+                                .adBlockListWidth()
+                                .padding(start = 32.dp, end = 16.dp, top = 18.dp, bottom = 6.dp)
+                                .semantics { heading() },
                         )
+                    }
+                    itemsIndexed(
+                        items = visible,
+                        key = { _, list -> list.key },
+                    ) { index, list ->
+                        FilterListRow(
+                            list = list,
+                            shapes = ListItemDefaults.segmentedShapes(index = index, count = rowCount),
+                            onToggle = { viewModel.setEnabled(list.key, it) },
+                            onRemove = if (list.category == FilterListCategory.Imported) {
+                                { removeKey = list.key }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier
+                                .adBlockListWidth()
+                                .padding(horizontal = 16.dp),
+                        )
+                    }
+                    if (showToggle) {
+                        item(key = "toggle:${group.category.name}") {
+                            SegmentedListItem(
+                                onClick = { regionalExpanded = !regionalExpanded },
+                                shapes = ListItemDefaults.segmentedShapes(index = visible.size, count = rowCount),
+                                colors = ListItemDefaults.colors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                ),
+                                modifier = Modifier
+                                    .adBlockListWidth()
+                                    .padding(horizontal = 16.dp),
+                            ) {
+                                Text(
+                                    text = if (regionalExpanded) {
+                                        stringResource(R.string.adblock_show_fewer_lists)
+                                    } else {
+                                        pluralStringResource(R.plurals.adblock_show_more_lists, hidden, hidden)
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
                 item(key = "footer") {
-                    SectionFooter(stringResource(R.string.adblock_import_list_description), Modifier.adBlockListWidth())
+                    SectionFooter(
+                        stringResource(R.string.adblock_import_list_description),
+                        Modifier.adBlockListWidth().padding(top = 12.dp),
+                    )
                 }
             }
         },
@@ -155,59 +217,23 @@ fun FilterListsScreen(
     }
 }
 
-/**
- * One category. Regional lists are numerous and mostly irrelevant to a
- * given user, so only the enabled ones are shown until expanded.
- */
-@Composable
-private fun FilterListGroupSection(
-    group: FilterListGroup,
-    onToggle: (String, Boolean) -> Unit,
-    onRemove: (String) -> Unit,
-) {
-    val collapsible = group.category == FilterListCategory.Regional
-    var expanded by rememberSaveable(group.category) { mutableStateOf(false) }
-    val visible = if (collapsible && !expanded) group.lists.filter { it.enabled } else group.lists
-    val hidden = group.lists.size - visible.size
-    ListSection(
-        modifier = Modifier.adBlockListWidth(),
-        title = stringResource(group.category.labelRes()),
-    ) {
-        for (list in visible) {
-            FilterListRow(
-                list = list,
-                onToggle = { onToggle(list.key, it) },
-                onRemove = if (list.category == FilterListCategory.Imported) ({ onRemove(list.key) }) else null,
-            )
-        }
-        if (collapsible && (hidden > 0 || expanded)) {
-            SettingsListItem(
-                headlineContent = if (expanded) {
-                    stringResource(R.string.adblock_show_fewer_lists)
-                } else {
-                    pluralStringResource(R.plurals.adblock_show_more_lists, hidden, hidden)
-                },
-                onClick = { expanded = !expanded },
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun FilterListRow(
     list: FilterListInfo,
+    shapes: ListItemShapes,
     onToggle: (Boolean) -> Unit,
     onRemove: (() -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     val status = listStatusText(list)
     val isError = list.state == FilterListState.UpdateFailed || list.state == FilterListState.Unavailable
     val stateLabel = stringResource(if (list.enabled) R.string.adblock_list_enabled else R.string.adblock_list_disabled)
     SegmentedListItem(
         onClick = { onToggle(!list.enabled) },
-        shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+        shapes = shapes,
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        modifier = Modifier.semantics {
+        modifier = modifier.semantics {
             role = Role.Switch
             stateDescription = stateLabel
         },
@@ -241,9 +267,7 @@ private fun FilterListRow(
         },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column {
-            Text(list.title)
-        }
+        Text(list.title)
     }
 }
 

@@ -171,7 +171,7 @@ class DownloadRepositoryImpl @Inject constructor(
                     val suggested = disposition?.let { FileNameResolver.fromSource(item.metadata.resolvedUrl ?: item.url, it) }
                     if (suggested != null) {
                         val clean = item.metadata.forceExtension?.let { FileNameResolver.sanitiseWithForcedExtension(suggested, it) }
-                            ?: FileNameResolver.sanitise(suggested, item.mimeType)
+                            ?: FileNameResolver.sanitise(suggested)
                         if (clean != item.fileName) {
                             val directory = File(item.filePath).parentFile!!
                             val unique = FileNameResolver.uniqueName(directory, clean, reservedFileNames)
@@ -649,8 +649,6 @@ class DownloadRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun retry(id: Long) = resume(id)
-
     override suspend fun renameCompleted(
         id: Long,
         requestedName: String,
@@ -669,7 +667,7 @@ class DownloadRepositoryImpl @Inject constructor(
         } else {
             trimmedName
         }
-        val cleanName = FileNameResolver.sanitise(requestedWithExtension, item.mimeType)
+        val cleanName = FileNameResolver.sanitise(requestedWithExtension)
         if (trimmedName.isBlank() || cleanName.isBlank()) {
             return@withContext RenameDownloadResult.InvalidName
         }
@@ -678,7 +676,10 @@ class DownloadRepositoryImpl @Inject constructor(
         if (!source.exists()) return@withContext RenameDownloadResult.NotFound
         if (cleanName == item.fileName) return@withContext RenameDownloadResult.Success
         val target = File(source.parentFile, cleanName)
-        if (target.exists() || File(target.path + DownloadTask.PART_SUFFIX).exists()) {
+        if (cleanName in reservedFileNames ||
+            target.exists() ||
+            File(target.path + DownloadTask.PART_SUFFIX).exists()
+        ) {
             return@withContext RenameDownloadResult.NameAlreadyExists
         }
 
@@ -743,9 +744,9 @@ class DownloadRepositoryImpl @Inject constructor(
                 item.status = DownloadStatus.CANCELLED
                 item.downloadSpeedBytesPerSecond = 0
 
-                // 2) Remove from downloadItems BEFORE calling engine.cancel().
-                //    This prevents the engine's inline CANCELLED callback
-                //    (handleEngineStatusChange) from racing with this code.
+                // 2) Record the durable delete intent BEFORE removing from downloadItems so the
+                //    store's coalescing batch loop never treats this id as a missing snapshot.
+                store.postDelete(item.id)
                 downloadItems.remove(item.id)
 
                 // 3) Cancel the per-item notification and update the summary
@@ -759,31 +760,31 @@ class DownloadRepositoryImpl @Inject constructor(
                 if (deleteFile) {
                     withContext(NonCancellable) { engine.cancel(item.id) }
                     Log.d(TAG, "Cancelling + deleting: ${item.fileName}")
-                    deleteDownloadedFile(filePath)
-                    // Restored-but-never-started tasks have no writer, so the engine
-                    // can't delete their .part file — remove it explicitly.
-                    deleteDownloadedFile(filePath + DownloadTask.PART_SUFFIX)
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleteDownloadedFile(filePath)
+                        // Restored-but-never-started tasks have no writer, so the engine
+                        // can't delete their .part file — remove it explicitly.
+                        deleteDownloadedFile(filePath + DownloadTask.PART_SUFFIX)
+                    }
                 } else {
                     withContext(NonCancellable) { engine.remove(item.id) }
                     Log.d(TAG, "Removing from list: ${item.fileName}")
                     // No final file exists for unfinished downloads — drop the .part
                     // so removing an unfinished item doesn't orphan partial data.
-                    deleteDownloadedFile(filePath + DownloadTask.PART_SUFFIX)
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleteDownloadedFile(filePath + DownloadTask.PART_SUFFIX)
+                    }
                 }
 
                 reservedFileNames.remove(item.fileName)
                 cancelAutoRetry(item.id)
                 restoredSegmentCache.remove(item.id)
                 lastNotificationUpdateById.remove(item.id)
-                store.postDelete(item.id)
                 emit(force = true) // Item removed — structural change, show it now
                 stopServiceIfIdle()
             }
             Unit
         }
-
-    override fun observe(id: Long): Flow<DownloadItem?> =
-        _downloads.map { list -> list.firstOrNull { it.id == id } }
 
     // ===================================================================
     //  Engine status callback
@@ -813,9 +814,10 @@ class DownloadRepositoryImpl @Inject constructor(
                 // The final file now guards the name on disk — release the
                 // reservation or the set grows with every completed download.
                 reservedFileNames.remove(item.fileName)
-                // Completion is terminal — the resume cache is only consumed
-                // when restoring resumable tasks; keep it from accumulating.
+                // Completion is terminal — drop the resume cache and finished engine task so
+                // completed items do not retain DownloadTask/Job instances in memory.
                 restoredSegmentCache.remove(item.id)
+                engine.evictFinished(item.id)
                 updateStatus(item, DownloadStatus.COMPLETED)
                 scanMediaFile(item.filePath, item.mimeType)
             }
@@ -927,7 +929,7 @@ class DownloadRepositoryImpl @Inject constructor(
             val cleaned = if (forceExtension != null)
                 FileNameResolver.sanitiseWithForcedExtension(fileName, forceExtension)
             else
-                FileNameResolver.sanitise(fileName, mimeType)
+                FileNameResolver.sanitise(fileName)
 
             val uniqueName = FileNameResolver.uniqueName(targetDir, cleaned, reservedFileNames)
             if (uniqueName != cleaned) {
@@ -1050,34 +1052,45 @@ class DownloadRepositoryImpl @Inject constructor(
             // Status transitions are structural: persist immediately so a
             // process kill can't regress them; the latest progress and segment
             // rows ride along in the same snapshot.
-            DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.MISSING, DownloadStatus.PAUSED ->
+            DownloadStatus.COMPLETED -> {
+                if (stateLoaded) {
+                    appScope.launch {
+                        try {
+                            store.upsertNow(listOf(item.id))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Persist failed for completed download ${item.id}: ${e.message}")
+                        }
+                        try {
+                            val prunedIds = store.pruneCompleted()
+                            if (prunedIds.isNotEmpty()) {
+                                withContext(Dispatchers.Main.immediate) {
+                                    prunedIds.forEach { id ->
+                                        notifManager.cancelNotification(id)
+                                        downloadItems.remove(id)
+                                        engine.remove(id)
+                                        lastNotificationUpdateById.remove(id)
+                                    }
+                                    notifManager.updateSummary()
+                                    emit(force = true)
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // Prune is best-effort; the next completion retries it.
+                            Log.w(TAG, "Completed prune failed: ${e.message}")
+                        }
+                    }
+                } else {
+                    Log.w(TAG, "Persist requested before state loaded — skipped")
+                }
+            }
+            DownloadStatus.FAILED, DownloadStatus.MISSING, DownloadStatus.PAUSED ->
                 persistNow(item.id)
             // PENDING/DOWNLOADING coalesce with the batched progress writes.
             else -> store.markProgress(item.id)
-        }
-        if (newStatus == DownloadStatus.COMPLETED) {
-            appScope.launch {
-                try {
-                    val prunedIds = store.pruneCompleted()
-                    if (prunedIds.isNotEmpty()) {
-                        withContext(Dispatchers.Main.immediate) {
-                            prunedIds.forEach { id ->
-                                notifManager.cancelNotification(id)
-                                downloadItems.remove(id)
-                                engine.remove(id)
-                                lastNotificationUpdateById.remove(id)
-                            }
-                            notifManager.updateSummary()
-                            emit(force = true)
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Prune is best-effort; the next completion retries it.
-                    Log.w(TAG, "Completed prune failed: ${e.message}")
-                }
-            }
         }
         emit(force = true)
     }
@@ -1179,9 +1192,15 @@ class DownloadRepositoryImpl @Inject constructor(
                 }
             }
             downloadItems[item.id] = item
-            val segments = store.segmentsFor(item.id)
-            if (segments.isNotEmpty()) restoredSegmentCache[item.id] = segments
-            engine.restoreTask(item, segments)
+            if (item.status == DownloadStatus.PENDING ||
+                item.status == DownloadStatus.DOWNLOADING ||
+                item.status == DownloadStatus.PAUSED ||
+                item.status == DownloadStatus.FAILED
+            ) {
+                val segments = store.segmentsFor(item.id)
+                if (segments.isNotEmpty()) restoredSegmentCache[item.id] = segments
+                engine.restoreTask(item, segments)
+            }
             if (item.id > maxId) maxId = item.id
         }
         val stored = store.lastId() ?: 0L
@@ -1276,15 +1295,17 @@ class DownloadRepositoryImpl @Inject constructor(
             when (item.status) {
                 DownloadStatus.PENDING, DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED, DownloadStatus.FAILED -> {
                     val snapshot = engine.snapshotProgress(id, item.status)
-                    val effective = if (snapshot.segments.isEmpty()) {
-                        if (engine.hasTask(id)) emptyList() else restoredSegmentCache[id].orEmpty()
-                    } else {
-                        restoredSegmentCache[id] = snapshot.segments
-                        snapshot.segments
+                    val effective = when {
+                        snapshot == null -> restoredSegmentCache[id].orEmpty()
+                        snapshot.segments.isEmpty() -> emptyList()
+                        else -> {
+                            restoredSegmentCache[id] = snapshot.segments
+                            snapshot.segments
+                        }
                     }
                     val entity = item.copy().toEntity().copy(
-                        downloadedBytes = if (engine.hasTask(id)) snapshot.downloadedBytes else item.downloadedBytes,
-                        totalBytes = if (engine.hasTask(id)) snapshot.totalBytes else item.totalBytes,
+                        downloadedBytes = snapshot?.downloadedBytes ?: item.downloadedBytes,
+                        totalBytes = snapshot?.totalBytes ?: item.totalBytes,
                     )
                     DownloadSnapshot(
                         entity,

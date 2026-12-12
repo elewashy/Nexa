@@ -1,6 +1,7 @@
 package com.elewashy.nexa.feature.adblock.data.engine
 
 import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * `$removeparam` semantics (uBO): a spec is a parameter name, `/regex/flags`
@@ -8,15 +9,24 @@ import java.net.URLDecoder
  * every parameter *except* the matching ones), or empty (strip them all).
  */
 internal object RemoveParams {
+    private const val MAX_REGEX_CACHE = 256
+    private val regexCache = ConcurrentHashMap<String, Regex>()
 
     /** Compiles a `/regex/flags` spec; null when it is not a valid regex. */
     fun compileRegex(spec: String): Regex? {
+        regexCache[spec]?.let { return it }
         val close = spec.lastIndexOf('/')
         if (!spec.startsWith('/') || close <= 0) return null
         val flags = spec.substring(close + 1)
         if (flags.any { it != 'i' }) return null
         return try {
-            if (flags.isEmpty()) Regex(spec.substring(1, close)) else Regex(spec.substring(1, close), RegexOption.IGNORE_CASE)
+            val compiled = if (flags.isEmpty()) {
+                Regex(spec.substring(1, close))
+            } else {
+                Regex(spec.substring(1, close), RegexOption.IGNORE_CASE)
+            }
+            if (regexCache.size >= MAX_REGEX_CACHE) regexCache.clear()
+            regexCache.putIfAbsent(spec, compiled) ?: compiled
         } catch (_: IllegalArgumentException) {
             null
         }

@@ -62,26 +62,41 @@ class ConnectivityNetworkMonitor @Inject constructor(
     override fun hasAnyNetwork(): Boolean = connectivityManager.activeNetwork != null
 
     override val online: Flow<Boolean> = channelFlow {
+        val validatedNetworks = LinkedHashSet<Network>()
+        val lock = Any()
+
         // Emit current state immediately so subscribers don't have to wait for a
         // network event before they know whether they're online.
         trySend(isOnline())
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                trySend(true)
+                val hasValidated = synchronized(lock) {
+                    validatedNetworks.add(network)
+                    validatedNetworks.isNotEmpty()
+                }
+                trySend(hasValidated)
             }
 
             override fun onLost(network: Network) {
-                // Another network may still be up (e.g. Wi-Fi lost but cellular is
-                // active). Recompute rather than emit `false` unconditionally.
-                trySend(isOnline())
+                val hasValidated = synchronized(lock) {
+                    validatedNetworks.remove(network)
+                    validatedNetworks.isNotEmpty()
+                }
+                trySend(hasValidated)
             }
 
             override fun onCapabilitiesChanged(
                 network: Network,
                 networkCapabilities: NetworkCapabilities
             ) {
-                trySend(isOnline())
+                val valid = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val hasValidated = synchronized(lock) {
+                    if (valid) validatedNetworks.add(network) else validatedNetworks.remove(network)
+                    validatedNetworks.isNotEmpty()
+                }
+                trySend(hasValidated)
             }
         }
 

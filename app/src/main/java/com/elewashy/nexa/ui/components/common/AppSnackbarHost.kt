@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.elewashy.nexa.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -52,7 +53,16 @@ fun AppSnackbarHost(
     bottomPadding: Dp = 0.dp,
     navigationBarPadding: Boolean = true,
 ) {
-    LaunchedEffect(hostState) {
+    val hostToken = remember { Any() }
+    DisposableEffect(hostToken) {
+        AppMessages.registerHost(hostToken)
+        onDispose { AppMessages.unregisterHost(hostToken) }
+    }
+    val activeHost by AppMessages.activeHost.collectAsStateWithLifecycle()
+    val isActiveHost = activeHost === hostToken
+
+    LaunchedEffect(hostState, isActiveHost) {
+        if (!isActiveHost) return@LaunchedEffect
         AppMessages.messages.collect { message ->
             hostState.showSnackbar(
                 message = message.message,

@@ -208,8 +208,5 @@ class AdBlockStatsRecorder internal constructor(
             type and (RequestType.PING or RequestType.WEBSOCKET) != 0 -> 500L
             else -> 1_000L
         }
-
-        /** Local date of [epochDay]. */
-        fun dateOf(epochDay: Long): LocalDate = LocalDate.ofEpochDay(epochDay)
     }
 }

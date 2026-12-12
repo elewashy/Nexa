@@ -17,7 +17,7 @@ import com.elewashy.nexa.core.files.DownloadedFileIntents
 import com.elewashy.nexa.core.format.LocalizedFormatters
 import com.elewashy.nexa.core.notifications.postNotification
 import com.elewashy.nexa.core.notifications.NotificationChannels
-import com.elewashy.nexa.feature.browser.presentation.MainActivity
+import com.elewashy.nexa.MainActivity
 import com.elewashy.nexa.feature.downloads.presentation.components.downloadErrorMessageResource
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadStatus

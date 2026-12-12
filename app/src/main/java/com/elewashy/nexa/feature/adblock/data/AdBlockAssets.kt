@@ -33,6 +33,11 @@ class AdBlockAssets @Inject constructor(
     /** The assembled document-start script; built on first use (off the UI thread where possible). */
     val contentScript: String by lazy { assembleContentScript() }
 
+    /** Pre-assembles [contentScript] on a background thread so first WebView creation stays off disk. */
+    fun warmUp() {
+        contentScript
+    }
+
     private val redirectBodies = ConcurrentHashMap<String, ByteArray>()
 
     /** Body and MIME type of redirect resource [name] (a canonical [RedirectResources] name), or null. */

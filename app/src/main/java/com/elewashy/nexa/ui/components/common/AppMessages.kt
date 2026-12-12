@@ -3,6 +3,9 @@ package com.elewashy.nexa.ui.components.common
 import androidx.compose.material3.SnackbarDuration
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 
 /**
@@ -21,7 +24,27 @@ object AppMessages {
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
+    private val hostLock = Any()
+    private val activeHosts = ArrayDeque<Any>()
+    private val _activeHost = MutableStateFlow<Any?>(null)
+
+    internal val activeHost: StateFlow<Any?> = _activeHost.asStateFlow()
     internal val messages = channel.receiveAsFlow()
+
+    internal fun registerHost(token: Any) {
+        synchronized(hostLock) {
+            activeHosts.remove(token)
+            activeHosts.addLast(token)
+            _activeHost.value = activeHosts.lastOrNull()
+        }
+    }
+
+    internal fun unregisterHost(token: Any) {
+        synchronized(hostLock) {
+            activeHosts.remove(token)
+            _activeHost.value = activeHosts.lastOrNull()
+        }
+    }
 
     fun show(
         message: String,

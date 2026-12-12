@@ -6,15 +6,15 @@ import com.elewashy.nexa.core.storage.AppPreferences
 import com.elewashy.nexa.feature.adblock.data.CustomRuleRepository
 import com.elewashy.nexa.feature.adblock.data.engine.FilterRuleSyntax
 import com.elewashy.nexa.feature.adblock.domain.model.CustomRule
-import com.elewashy.nexa.feature.adblock.domain.usecase.AddCustomRulesUseCase
 import com.elewashy.nexa.feature.adblock.domain.usecase.CustomRuleDraft
-import com.elewashy.nexa.feature.adblock.domain.usecase.ParseCustomRulesUseCase
+import com.elewashy.nexa.feature.adblock.domain.usecase.parseCustomRuleDrafts
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -34,8 +34,6 @@ sealed interface CustomRulesMessage {
 class CustomRulesViewModel @Inject constructor(
     private val repository: CustomRuleRepository,
     private val appPreferences: AppPreferences,
-    private val addRules: AddCustomRulesUseCase,
-    private val parseRules: ParseCustomRulesUseCase,
 ) : ViewModel() {
 
     val uiState: StateFlow<CustomRulesUiState?> = combine(repository.rules, repository.trusted, ::CustomRulesUiState)
@@ -44,12 +42,16 @@ class CustomRulesViewModel @Inject constructor(
     private val _message = MutableStateFlow<CustomRulesMessage?>(null)
     val message: StateFlow<CustomRulesMessage?> = _message.asStateFlow()
 
-    /** What the editor input would store; pure and cheap, called while typing. */
     fun preview(input: String, intent: FilterRuleSyntax.Intent): List<CustomRuleDraft> =
-        parseRules(input, intent, uiState.value?.trusted == true)
+        parseCustomRuleDrafts(input, intent, uiState.value?.trusted == true)
 
     fun add(input: String, intent: FilterRuleSyntax.Intent) {
-        viewModelScope.launch { _message.value = CustomRulesMessage.Added(addRules(input, intent)) }
+        viewModelScope.launch {
+            val trusted = repository.trusted.first()
+            val drafts = parseCustomRuleDrafts(input, intent, trusted)
+                .filter { it.rule.length <= FilterRuleSyntax.MAX_RULE_LENGTH }
+            _message.value = CustomRulesMessage.Added(repository.add(drafts.map { it.rule }))
+        }
     }
 
     fun update(id: Long, text: String) {

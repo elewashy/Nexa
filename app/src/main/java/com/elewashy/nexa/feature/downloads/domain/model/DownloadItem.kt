@@ -1,26 +1,25 @@
 package com.elewashy.nexa.feature.downloads.domain.model
 
 data class DownloadItem(
-    val id: Long, // Unique ID assigned by the service (e.g., timestamp or counter)
+    val id: Long,
     val url: String,
-    var fileName: String, // Suggested filename, can be updated by service
-    var filePath: String, // Full path where the file is/will be saved, can be updated
-    @Volatile var totalBytes: Long = -1, // Total size of the file in bytes, -1 if unknown
-    @Volatile var downloadedBytes: Long = 0, // Bytes downloaded so far
+    var fileName: String,
+    var filePath: String,
+    @Volatile var totalBytes: Long = -1,
+    @Volatile var downloadedBytes: Long = 0,
     @Volatile var status: DownloadStatus = DownloadStatus.PENDING,
-    val mimeType: String? = null, // MIME type of the file
-    // Headers needed for the download request
+    val mimeType: String? = null,
     val userAgent: String? = null,
     val referer: String? = null,
     val origin: String? = null,
     val cookies: String? = null,
-    val source: String = "UNKNOWN", // Source of the download (e.g., "JSON", "BROWSER")
-    val createdAt: Long = System.currentTimeMillis(), // Timestamp when created
-    @Volatile var downloadSpeedBytesPerSecond: Long = 0, // Current download speed in bytes per second
-    @Volatile var etaSeconds: Long = -1, // Estimated time remaining in seconds, -1 if unknown
-    @Volatile var wasWaitingForNetwork: Boolean = false, // Flag to track if download was paused due to network loss
+    val source: String = "UNKNOWN",
+    val createdAt: Long = System.currentTimeMillis(),
+    @Volatile var downloadSpeedBytesPerSecond: Long = 0,
+    @Volatile var etaSeconds: Long = -1,
+    @Volatile var wasWaitingForNetwork: Boolean = false,
     @Volatile var errorMessage: String? = null,
-    @Volatile var metadata: DownloadMetadata = DownloadMetadata()
+    @Volatile var metadata: DownloadMetadata = DownloadMetadata(),
 ) {
     val progress: Int
         get() = when {
@@ -28,5 +27,4 @@ data class DownloadItem(
             totalBytes > 0 -> (downloadedBytes.toDouble() / totalBytes * 100).toInt().coerceIn(0, 100)
             else -> 0
         }
-    
 }

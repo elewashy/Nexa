@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -37,9 +36,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.elewashy.nexa.feature.downloads.data.RenameDownloadResult
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
 import com.elewashy.nexa.feature.downloads.presentation.components.DownloadItemActions
-import com.elewashy.nexa.feature.downloads.presentation.settings.DownloadLayoutViewModel
 import com.elewashy.nexa.feature.downloads.presentation.service.DownloadService
-import com.elewashy.nexa.ui.components.dialogs.ConfirmationDialog
+import com.elewashy.nexa.ui.components.common.ConfirmationDialog
 import com.elewashy.nexa.ui.components.settings.SettingsLoadingContent
 import com.elewashy.nexa.ui.icons.Delete
 import com.elewashy.nexa.ui.permissions.DownloadPermissionRationale
@@ -52,7 +50,6 @@ fun DownloadsRoute(
     onBackClick: () -> Unit,
     onSettingsClick: () -> Unit,
     viewModel: DownloadsViewModel = hiltViewModel(),
-    layoutViewModel: DownloadLayoutViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -71,7 +68,7 @@ fun DownloadsRoute(
         }
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val presentation by layoutViewModel.presentation.collectAsStateWithLifecycle()
+    val presentation by viewModel.presentation.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val messageScope = rememberCoroutineScope()
     val showMessage: (String, SnackbarDuration) -> Unit = remember(snackbarHostState, messageScope) {

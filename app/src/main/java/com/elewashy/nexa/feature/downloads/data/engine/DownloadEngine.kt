@@ -36,7 +36,7 @@ class DownloadEngine(
     private val limiter = AdjustableConcurrencyLimiter(maxConcurrentDownloads)
     private val bandwidth = BandwidthLimiter()
     private val tasks = ConcurrentHashMap<Long, DownloadTask>()
-    private val jobs = mutableMapOf<Long, Job>()
+    private val jobs = ConcurrentHashMap<Long, Job>()
 
     private fun assertMainThread() {
         check(Looper.myLooper() == Looper.getMainLooper()) { "DownloadEngine command must run on main" }
@@ -90,6 +90,12 @@ class DownloadEngine(
         cleanup?.join()
     }
 
+    fun evictFinished(id: Long) {
+        assertMainThread()
+        tasks.remove(id)
+        jobs.remove(id)
+    }
+
     fun updateMaxConcurrentDownloads(value: Int) {
         scope.launch { limiter.updateLimit(value) }
     }
@@ -100,9 +106,15 @@ class DownloadEngine(
         tasks.putIfAbsent(item.id, createTask(item, restoredSegments))
     }
 
-    fun snapshotProgress(downloadId: Long, itemStatus: DownloadStatus): DownloadTask.ProgressSnapshot =
-        tasks[downloadId]?.snapshotProgress(itemStatus in setOf(DownloadStatus.PENDING, DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED, DownloadStatus.FAILED))
-            ?: DownloadTask.ProgressSnapshot(0, -1, emptyList())
+    fun snapshotProgress(downloadId: Long, itemStatus: DownloadStatus): DownloadTask.ProgressSnapshot? =
+        tasks[downloadId]?.snapshotProgress(
+            itemStatus in setOf(
+                DownloadStatus.PENDING,
+                DownloadStatus.DOWNLOADING,
+                DownloadStatus.PAUSED,
+                DownloadStatus.FAILED,
+            ),
+        )
 
     fun dropRestoredTasks() {
         tasks.keys.toList().forEach { id -> if (jobs[id] == null) tasks.remove(id) }

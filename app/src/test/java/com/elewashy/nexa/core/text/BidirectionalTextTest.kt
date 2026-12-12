@@ -29,6 +29,16 @@ class BidirectionalTextTest {
     @Test
     fun `directional affordances follow content direction`() {
         assertEquals(-1f, "... مرحبًا".contentDirectionScaleX())
+        assertEquals(-1f, "2026 - طقس اليوم".contentDirectionScaleX())
         assertEquals(1f, "https://example.com".contentDirectionScaleX())
+        assertEquals(1f, "Google بحث".contentDirectionScaleX())
+    }
+
+    @Test
+    fun `limitCodePoints truncates without splitting surrogate pairs`() {
+        val emoji = "\uD83D\uDE00"
+        assertEquals("abc", "abcdef".limitCodePoints(3))
+        assertEquals(emoji.repeat(2), (emoji.repeat(4)).limitCodePoints(2))
+        assertEquals("short", "short".limitCodePoints(10))
     }
 }

@@ -85,7 +85,7 @@ class DownloadRecoveryTest {
         seed()
         command { repository.refreshFileAvailability() }
         assertEquals(DownloadStatus.MISSING, repository.downloads.value.single().status)
-        command { repository.retry(1) }
+        command { repository.resume(1) }
         val item = repository.downloads.value.single()
         assertEquals(0L, item.downloadedBytes)
         assertEquals(-1L, item.totalBytes)

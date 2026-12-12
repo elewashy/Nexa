@@ -14,20 +14,20 @@ import com.elewashy.nexa.feature.browser.domain.model.PageLoadError
 import com.elewashy.nexa.feature.browser.domain.model.PageLoadErrorType
 import com.elewashy.nexa.feature.browser.domain.model.PageMediaProbeResult
 import com.elewashy.nexa.feature.browser.domain.model.SearchEngine
-import com.elewashy.nexa.feature.browser.domain.usecase.ResolveDownloadableMediaUseCase
 import com.elewashy.nexa.feature.browser.domain.usecase.ResolveHomePageUseCase
+import com.elewashy.nexa.feature.browser.domain.usecase.resolveDownloadableMedia
 import com.elewashy.nexa.feature.history.data.HistoryRepository
 import com.elewashy.nexa.feature.history.domain.model.HistorySuggestion
-import com.elewashy.nexa.feature.share.data.MediaAvailabilityRepository
-import com.elewashy.nexa.feature.share.domain.model.MediaPage
-import com.elewashy.nexa.feature.share.domain.MediaPageClassifier
-import com.elewashy.nexa.feature.share.domain.model.MediaPresence
-import com.elewashy.nexa.feature.tabs.data.TabRepository
-import com.elewashy.nexa.feature.tabs.domain.model.BrowsingMode
-import com.elewashy.nexa.feature.tabs.domain.model.TabItem
-import com.elewashy.nexa.feature.tabs.domain.model.TabWorkspaceState
-import com.elewashy.nexa.feature.tabs.domain.usecase.BackNavigation
-import com.elewashy.nexa.feature.tabs.domain.usecase.ResolveBackNavigationUseCase
+import com.elewashy.nexa.feature.media.data.MediaAvailabilityRepository
+import com.elewashy.nexa.feature.media.domain.model.MediaPage
+import com.elewashy.nexa.feature.media.domain.MediaPageClassifier
+import com.elewashy.nexa.feature.media.domain.model.MediaPresence
+import com.elewashy.nexa.feature.browser.data.tabs.TabRepository
+import com.elewashy.nexa.feature.browser.domain.tabs.model.BrowsingMode
+import com.elewashy.nexa.feature.browser.domain.tabs.model.TabItem
+import com.elewashy.nexa.feature.browser.domain.tabs.model.TabWorkspaceState
+import com.elewashy.nexa.feature.browser.domain.tabs.usecase.BackNavigation
+import com.elewashy.nexa.feature.browser.domain.tabs.usecase.resolveBackNavigation
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Deferred
@@ -82,8 +82,6 @@ class BrowserViewModel @Inject constructor(
     private val searchSuggestionRepository: SearchSuggestionRepository,
     private val searchHistoryRepository: SearchHistoryRepository,
     private val appPreferences: AppPreferences,
-    private val resolveBackNavigation: ResolveBackNavigationUseCase,
-    private val resolveDownloadableMedia: ResolveDownloadableMediaUseCase,
     private val resolveHomePage: ResolveHomePageUseCase,
     private val mediaAvailabilityRepository: MediaAvailabilityRepository,
     private val networkMonitor: NetworkMonitor,
@@ -162,7 +160,7 @@ class BrowserViewModel @Inject constructor(
      */
     val downloadableMediaUrl: StateFlow<String?> = combine(
         appPreferences.videoDownloadButton.distinctUntilChanged(),
-        _uiState.map { it.topSearchBarText }.distinctUntilChanged(),
+        _uiState.map { it.currentUrl }.distinctUntilChanged(),
         tabRepository.workspace.map { it.activeTabId }.distinctUntilChanged(),
     ) { enabled, url, activeTabId -> Triple(enabled, url, activeTabId) }
         .flatMapLatest { (enabled, url, activeTabId) ->
@@ -255,19 +253,19 @@ class BrowserViewModel @Inject constructor(
                 prunePageLoadErrors(workspace)
                 val activeId = workspace.activeTabId
                 val activeTab = workspace.activeTab
+                val activeChanged = renderedActiveTabId != activeId
+                renderedActiveTabId = activeId
                 _uiState.update { current ->
-                    val activeChanged = renderedActiveTabId != activeId
-                    renderedActiveTabId = activeId
+                    val nextUrl = if (activeChanged) activeTab?.url.orEmpty() else current.currentUrl
                     current.copy(
-                        topSearchBarText = if (activeChanged) activeTab?.url.orEmpty()
-                            else current.topSearchBarText,
+                        currentUrl = nextUrl,
                         pageTitle = if (activeChanged) activeTab?.title.orEmpty() else current.pageTitle,
                         backButtonEnabled = if (activeChanged) false else current.backButtonEnabled,
                         forwardButtonEnabled = if (activeChanged) false else current.forwardButtonEnabled,
                         progress = if (activeChanged) ProgressState.Hidden else current.progress,
                         toolbarVisible = if (activeChanged) true else current.toolbarVisible,
                         keepScreenOn = if (activeChanged) false else current.keepScreenOn,
-                        isCurrentPageBookmarked = if (activeChanged) false
+                        isCurrentPageBookmarked = if (activeChanged && nextUrl != current.currentUrl) false
                             else current.isCurrentPageBookmarked,
                     )
                 }
@@ -292,12 +290,14 @@ class BrowserViewModel @Inject constructor(
                             remote = searchSuggestionRepository.suggestions(query, OMNIBOX_REMOTE_LIMIT)
                         )
                     } else {
-                        val local = async { historyRepository.searchSuggestions(query, OMNIBOX_LOCAL_LIMIT) }
-                        val previous = async {
-                            searchHistoryRepository.matching(query, OMNIBOX_SEARCH_HISTORY_MATCH_LIMIT)
+                        kotlinx.coroutines.coroutineScope {
+                            val local = async { historyRepository.searchSuggestions(query, OMNIBOX_LOCAL_LIMIT) }
+                            val previous = async {
+                                searchHistoryRepository.matching(query, OMNIBOX_SEARCH_HISTORY_MATCH_LIMIT)
+                            }
+                            val remote = async { searchSuggestionRepository.suggestions(query, OMNIBOX_REMOTE_LIMIT) }
+                            OmniboxQueryResults(local.await(), previous.await(), remote.await())
                         }
-                        val remote = async { searchSuggestionRepository.suggestions(query, OMNIBOX_REMOTE_LIMIT) }
-                        OmniboxQueryResults(local.await(), previous.await(), remote.await())
                     }
                 }
                 .collect { results ->
@@ -316,7 +316,7 @@ class BrowserViewModel @Inject constructor(
         }
         viewModelScope.launch {
             _uiState
-                .map { it.topSearchBarText }
+                .map { it.currentUrl }
                 .distinctUntilChanged()
                 .flatMapLatest { url ->
                     if (isSafeLoadableUrl(url)) {
@@ -327,7 +327,7 @@ class BrowserViewModel @Inject constructor(
                 }
                 .collect { (observedUrl, bookmarked) ->
                     _uiState.update { state ->
-                        if (state.topSearchBarText == observedUrl) {
+                        if (state.currentUrl == observedUrl) {
                             state.copy(isCurrentPageBookmarked = bookmarked)
                         } else {
                             state
@@ -340,18 +340,19 @@ class BrowserViewModel @Inject constructor(
     private val activeTabId: Long?
         get() = tabRepository.workspace.value.activeTabId
 
-    /** Exact history visit created by the latest recordable load in each tab. */
-    private val latestVisitByTab = mutableMapOf<Long, Deferred<Long?>>()
+    /** Exact history visit (url + deferred row id) created by the latest recordable load in each tab. */
+    private val latestVisitByTab = mutableMapOf<Long, Pair<String, Deferred<Long?>>>()
 
     // ── Page lifecycle events (from NexaWebViewClient, tab-scoped) ────
 
     fun onPageStarted(tabId: Long, url: String?) {
+        latestVisitByTab.remove(tabId)
         if (tabId != activeTabId) return
         _uiState.update {
             it.copy(
                 progress = ProgressState.Loading(0),
                 toolbarVisible = true,
-                topSearchBarText = url ?: "",
+                currentUrl = url ?: "",
                 // History affordances intentionally NOT reset here — they
                 // keep their previous values until onPageFinished refreshes
                 // them, so the buttons don't flicker on every load.
@@ -379,17 +380,6 @@ class BrowserViewModel @Inject constructor(
         }
     }
 
-    fun onNavigationConsumed(tabId: Long, canGoBack: Boolean, canGoForward: Boolean) {
-        if (tabId != activeTabId) return
-        _uiState.update {
-            it.copy(
-                progress = ProgressState.Hidden,
-                backButtonEnabled = canGoBack,
-                forwardButtonEnabled = canGoForward
-            )
-        }
-    }
-
     /** The active page's back/forward list changed (commit, History API, back/forward step). */
     fun onHistoryUpdated(tabId: Long, canGoBack: Boolean, canGoForward: Boolean) {
         if (tabId != activeTabId) return
@@ -404,7 +394,7 @@ class BrowserViewModel @Inject constructor(
 
     fun onUrlUpdated(tabId: Long, url: String?) {
         if (tabId != activeTabId) return
-        _uiState.update { it.copy(topSearchBarText = url ?: "") }
+        _uiState.update { it.copy(currentUrl = url ?: "") }
     }
 
     /**
@@ -440,12 +430,14 @@ class BrowserViewModel @Inject constructor(
         if (url.isNullOrBlank()) return
         tabRepository.urlCommitted(tabId, url)
         if (!isReload && !isPrivateTab(tabId)) {
-            latestVisitByTab[tabId] = viewModelScope.async {
+            latestVisitByTab[tabId] = url to viewModelScope.async {
                 historyRepository.recordVisit(url, isReload = false)
             }
+        } else {
+            latestVisitByTab.remove(tabId)
         }
         if (tabId == activeTabId) {
-            _uiState.update { it.copy(topSearchBarText = url) }
+            _uiState.update { it.copy(currentUrl = url) }
         }
     }
 
@@ -453,9 +445,9 @@ class BrowserViewModel @Inject constructor(
     fun onReceivedTitle(tabId: Long, url: String?, title: String?) {
         if (url.isNullOrBlank() || title.isNullOrBlank()) return
         tabRepository.titleReceived(tabId, title)
-        val visit = latestVisitByTab[tabId].takeUnless { isPrivateTab(tabId) }
-        if (visit != null) {
-            viewModelScope.launch { visit.await()?.let { historyRepository.updateTitle(it, title) } }
+        val recorded = latestVisitByTab[tabId].takeUnless { isPrivateTab(tabId) }
+        if (recorded != null && recorded.first == url) {
+            viewModelScope.launch { recorded.second.await()?.let { historyRepository.updateTitle(it, title) } }
         }
         if (tabId == activeTabId) {
             _uiState.update { it.copy(pageTitle = title) }
@@ -474,7 +466,7 @@ class BrowserViewModel @Inject constructor(
     ) {
         _uiState.update {
             it.copy(
-                topSearchBarText = url ?: "",
+                currentUrl = url ?: "",
                 pageTitle = title.orEmpty(),
                 backButtonEnabled = canGoBack,
                 forwardButtonEnabled = canGoForward,
@@ -672,7 +664,7 @@ class BrowserViewModel @Inject constructor(
 
     fun toggleBookmark() {
         toggleBookmark(
-            url = _uiState.value.topSearchBarText,
+            url = _uiState.value.currentUrl,
             title = _uiState.value.pageTitle,
         )
     }
@@ -686,7 +678,7 @@ class BrowserViewModel @Inject constructor(
                 _uiState.update {
                     // The user may navigate while Room is completing the toggle;
                     // never apply the old page's result to the new page's star.
-                    if (it.topSearchBarText == url) {
+                    if (it.currentUrl == url) {
                         it.copy(isCurrentPageBookmarked = added)
                     } else {
                         it
@@ -734,7 +726,7 @@ class BrowserViewModel @Inject constructor(
             viewModelScope.launch { searchHistoryRepository.record(searchQuery) }
         }
 
-        _uiState.update { it.copy(topSearchBarText = url) }
+        _uiState.update { it.copy(currentUrl = url) }
         _omniboxState.value = BrowserOmniboxState()
         omniboxQueries.value = ""
         _navigationEvent.trySend(url)
@@ -758,7 +750,7 @@ class BrowserViewModel @Inject constructor(
 
     fun openOmniboxUrlEditor() = openOmnibox(
         mode = BrowserOmniboxMode.EditUrl,
-        initialQuery = _uiState.value.topSearchBarText,
+        initialQuery = _uiState.value.currentUrl,
     )
 
     fun updateOmniboxQuery(query: String) {

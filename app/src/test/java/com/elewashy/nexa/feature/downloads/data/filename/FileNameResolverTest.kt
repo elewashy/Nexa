@@ -11,16 +11,16 @@ class FileNameResolverTest {
 
     @Test fun `source filenames remain unchanged`() {
         listOf("My Video.MP4", "archive.tar.gz", "README", ".hidden", "a__b.txt", "a+b%20c.txt", "file.longextension", "CON", "file.", "日本語 😀.PDF", "a:b?c.txt").forEach {
-            assertEquals(it, FileNameResolver.sanitise(it, "application/octet-stream"))
+            assertEquals(it, FileNameResolver.sanitise(it))
         }
     }
 
     @Test fun `only unsafe path and control bytes change`() {
-        assertEquals(".._etc_passwd", FileNameResolver.sanitise("../etc/passwd", null))
-        assertEquals("a_b_c.txt", FileNameResolver.sanitise("a/b\\c.txt", null))
-        assertEquals("bad_name", FileNameResolver.sanitise("bad\u0000name", null))
-        assertEquals("download", FileNameResolver.sanitise("..", null))
-        assertEquals("download", FileNameResolver.sanitise("", null))
+        assertEquals(".._etc_passwd", FileNameResolver.sanitise("../etc/passwd"))
+        assertEquals("a_b_c.txt", FileNameResolver.sanitise("a/b\\c.txt"))
+        assertEquals("bad_name", FileNameResolver.sanitise("bad\u0000name"))
+        assertEquals("download", FileNameResolver.sanitise(".."))
+        assertEquals("download", FileNameResolver.sanitise(""))
     }
 
     @Test fun `rfc extended parameter takes precedence and preserves plus`() {
@@ -38,7 +38,7 @@ class FileNameResolverTest {
     }
 
     @Test fun `filesystem limit is utf8 bytes and extension survives`() {
-        val name = FileNameResolver.sanitise("😀".repeat(100) + ".LONGEXTENSION", null)
+        val name = FileNameResolver.sanitise("😀".repeat(100) + ".LONGEXTENSION")
         assertTrue(name.toByteArray().size <= 255)
         assertTrue(name.endsWith(".LONGEXTENSION"))
         assertFalse(name.substringBeforeLast('.').last().isHighSurrogate())
@@ -54,6 +54,10 @@ class FileNameResolverTest {
         val resolved = FileNameResolver.uniqueName(dir, long, setOf(long))
         assertTrue(resolved.endsWith("_1.txt"))
         assertTrue(resolved.toByteArray().size <= 255)
+        val longExtension = "a." + "x".repeat(250)
+        val resolvedLongExt = FileNameResolver.uniqueName(dir, longExtension, setOf(longExtension))
+        assertTrue(resolvedLongExt.toByteArray(Charsets.UTF_8).size <= 250)
+        assertNotEquals(longExtension, resolvedLongExt)
     }
 
     @Test fun `explicit format override is the only extension rewrite`() {

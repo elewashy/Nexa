@@ -94,5 +94,4 @@ val OnTertiaryFixedVariant = Color(0xFF514972)
 
 // Brand Colors
 val NexaBlue = Color(0xFF0061A7)
-val NexaRed = Color(0xFFE50914)
 val DefaultThemeColor = NexaBlue

@@ -40,7 +40,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.elewashy.nexa.R
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
-import com.elewashy.nexa.feature.downloads.domain.model.DownloadStatus
+import com.elewashy.nexa.feature.downloads.presentation.components.DownloadFormatters
 import com.elewashy.nexa.feature.downloads.presentation.components.DownloadItemActions
 import com.elewashy.nexa.feature.downloads.presentation.components.DownloadItemCard
 import com.elewashy.nexa.feature.downloads.presentation.components.DownloadManagerHeader
@@ -59,15 +59,6 @@ private enum class DownloadsTab(val titleRes: Int, val icon: ImageVector) {
     Active(R.string.downloads_tab_active, Download),
     Completed(R.string.downloads_tab_completed, DownloadDone)
 }
-
-/** Statuses shown on the in-progress tab; everything else belongs to the completed tab. */
-private val ACTIVE_TAB_STATUSES = setOf(
-    DownloadStatus.DOWNLOADING,
-    DownloadStatus.PAUSED,
-    DownloadStatus.PENDING,
-    DownloadStatus.FAILED,
-    DownloadStatus.MISSING,
-)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -105,7 +96,7 @@ internal fun TabbedListDownloadsScreen(
         }
     }
     val (activeDownloads, completedDownloads) = remember(visibleDownloads) {
-        visibleDownloads.partition { it.status in ACTIVE_TAB_STATUSES }
+        visibleDownloads.partition { DownloadFormatters.isActiveStatus(it.status) }
     }
 
     Scaffold(
@@ -188,14 +179,15 @@ private fun ActiveTabContent(
     actions: DownloadItemActions,
 ) {
     if (items.isEmpty()) {
-        TabEmptyState(
+        AppEmptyState(
             icon = if (searching) Search else Download,
             title = stringResource(
-                if (searching) R.string.downloads_no_matches else R.string.downloads_empty_downloaders_title
+                if (searching) R.string.downloads_no_matches else R.string.downloads_empty_downloaders_title,
             ),
             description = stringResource(
-                if (searching) R.string.downloads_no_matches_desc else R.string.downloads_empty_downloaders_desc
+                if (searching) R.string.downloads_no_matches_desc else R.string.downloads_empty_downloaders_desc,
             ),
+            modifier = Modifier.fillMaxSize(),
         )
     } else {
         AdaptiveDownloadsList(
@@ -225,14 +217,15 @@ private fun CompletedTabContent(
     visualVideoPresentation: Boolean,
 ) {
     if (items.isEmpty()) {
-        TabEmptyState(
+        AppEmptyState(
             icon = if (searching) Search else DownloadDone,
             title = stringResource(
-                if (searching) R.string.downloads_no_matches else R.string.downloads_empty_apps_title
+                if (searching) R.string.downloads_no_matches else R.string.downloads_empty_apps_title,
             ),
             description = stringResource(
-                if (searching) R.string.downloads_no_matches_desc else R.string.downloads_empty_apps_desc
+                if (searching) R.string.downloads_no_matches_desc else R.string.downloads_empty_apps_desc,
             ),
+            modifier = Modifier.fillMaxSize(),
         )
     } else {
         AdaptiveDownloadsList(
@@ -328,18 +321,4 @@ private fun AdaptiveDownloadsList(
             }
         }
     }
-}
-
-@Composable
-private fun TabEmptyState(
-    icon: ImageVector,
-    title: String,
-    description: String,
-) {
-    AppEmptyState(
-        icon = icon,
-        title = title,
-        description = description,
-        modifier = Modifier.fillMaxSize(),
-    )
 }

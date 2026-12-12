@@ -41,23 +41,29 @@
         tools:targetApi="tiramisu">
 
         <activity
-            android:name=".feature.browser.presentation.MainActivity"
+            android:name=".MainActivity"
             android:configChanges="uiMode|keyboard|keyboardHidden|screenSize|screenLayout|smallestScreenSize|orientation"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.nexa.Splash">
+            android:theme="@style/Theme.nexa.Splash" />
+
+        <!-- Preserves home-screen launcher shortcuts created by releases prior to moving MainActivity. -->
+        <activity-alias
+            android:name=".feature.browser.presentation.MainActivity"
+            android:targetActivity=".MainActivity"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
 
         <!-- Transparent overlay activity for handling shared links.
              configChanges keeps rotation/layout/dark-mode/font changes from
              recreating the activity and re-running the full video extraction. -->
         <activity
-            android:name=".feature.share.presentation.ShareActivity"
+            android:name=".ShareActivity"
             android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale"
             android:exported="true"
             android:theme="@style/Theme.nexa.Translucent"

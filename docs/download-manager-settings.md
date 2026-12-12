@@ -14,12 +14,10 @@ The foreground host remains subject to Android's
 
 ## Context-aware settings
 
-A single `DownloadSettingsCatalog` defines logical sections, shared settings, and design-specific
-applicability. The composable renders that model rather than maintaining separate screens. Shared
-Appearance and Transfer controls are available in both designs; Media gallery filter controls are
-omitted from Tabbed list because that design has no category-filter surface. Applying another design
-updates the reactive DataStore-backed layout state, which immediately reprojects the visible
-sections. Section headers and checked/unchecked controls reuse the app's general-settings components,
+`DownloadSettingsScreen` renders logical sections directly from the reactive DataStore-backed layout
+state rather than maintaining separate screens. Shared Appearance and Transfer controls are available
+in both designs; Media gallery filter controls are omitted from Tabbed list because that design has
+no category-filter surface. Section headers and controls reuse the app's general-settings components,
 including minimum Material touch targets and adaptive list-width bounds.
 
 ## Concurrent-download limit
@@ -27,12 +25,10 @@ including minimum Material touch targets and adaptive list-width bounds.
 The first-run default remains 3. The supported range is 1–5. Five is derived from the engine rather
 than chosen as a generic UI cap:
 
-- One large file can use up to 16 range segments.
-- The dedicated OkHttp dispatcher and connection pool each support 96 requests.
-- Five worst-case files use at most 80 segment requests, leaving 16 request slots for probes,
+- One large file uses up to 8 adaptive range segments (`SegmentPlan`).
+- The dedicated OkHttp dispatcher supports 32 concurrent requests (16 per host).
+- Capping concurrent files at 5 keeps active segment requests bounded without starving probes,
   retries, redirects, and completion transitions.
-- Six worst-case files would consume all 96 slots before that overhead and would remove safety
-  headroom. Higher values would only queue inside OkHttp while increasing coroutine, socket,
   buffer, descriptor, radio, and server pressure.
 
 The adjustable limiter is fair. Raising the setting wakes queued files. Lowering it never interrupts

@@ -4,7 +4,7 @@ import android.util.Log
 import com.elewashy.nexa.core.common.BrowserUrls
 import com.elewashy.nexa.core.storage.AppPreferences
 import com.elewashy.nexa.feature.browser.domain.model.SearchEngine
-import com.elewashy.nexa.feature.tabs.data.TabRepository
+import com.elewashy.nexa.feature.browser.data.tabs.TabRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject

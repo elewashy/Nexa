@@ -85,8 +85,11 @@ fun AdBlockDashboardScreen(
 
     LaunchedEffect(outcome) {
         val current = outcome ?: return@LaunchedEffect
-        viewModel.onUpdateOutcomeShown()
-        snackbarHostState.showSnackbar(current.message(resources))
+        try {
+            snackbarHostState.showSnackbar(current.message(resources))
+        } finally {
+            viewModel.onUpdateOutcomeShown()
+        }
     }
 
     val loaded = state

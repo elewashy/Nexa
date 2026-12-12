@@ -33,17 +33,16 @@ class PageContext internal constructor(
     /** OR of [PageOption] bits from `@@…$document`, `$elemhide`, `$generichide`, … exceptions. */
     val pageOptions: Int,
 ) {
+    internal val pageSuffixes: LongArray = RequestKeys.suffixHashes(host, hostContext)
+
     val isAllowlisted: Boolean get() = pageOptions and PageOption.DISABLE_NETWORK != 0
 }
 
-/** Filter counts of a compiled engine, shown in Settings. */
 data class FilterEngineStats(
     val networkFilters: Int,
     val cosmeticFilters: Int,
     val scriptletFilters: Int,
-) {
-    val total: Int get() = networkFilters + cosmeticFilters + scriptletFilters
-}
+)
 
 /**
  * Compiled, immutable filtering engine. Thread-safe: every structure is
@@ -123,7 +122,8 @@ class FilterEngine internal constructor(
             alternativeTypes = alternativeTypes,
         ) ?: return MatchResult.NO_MATCH
         val genericBlockDisabled = page != null && page.pageOptions and PageOption.GENERICBLOCK != 0
-        return evaluate(request, RequestKeys(request), genericBlockDisabled, strictDocument = false)
+        val keys = RequestKeys(request, page?.takeIf { it.host.isNotEmpty() }?.pageSuffixes)
+        return evaluate(request, keys, genericBlockDisabled, strictDocument = false)
     }
 
     /**
@@ -137,7 +137,12 @@ class FilterEngine internal constructor(
         if (page.isAllowlisted) return MatchResult.PAGE_ALLOWLISTED
         val request = FilterRequest.create(url, RequestType.DOCUMENT, page.host, method, resolver, page.hostContext)
             ?: return MatchResult.NO_MATCH
-        return evaluate(request, RequestKeys(request), page.pageOptions and PageOption.GENERICBLOCK != 0, strictDocument = true)
+        return evaluate(
+            request,
+            RequestKeys(request, page.pageSuffixes),
+            page.pageOptions and PageOption.GENERICBLOCK != 0,
+            strictDocument = true,
+        )
     }
 
     /**
@@ -149,7 +154,7 @@ class FilterEngine internal constructor(
         if (opener.isAllowlisted) return true
         val request = FilterRequest.create(url, RequestType.POPUP, opener.host, "GET", resolver, opener.hostContext)
             ?: return false
-        return exceptions.find(request, RequestKeys(request)) != null
+        return exceptions.find(request, RequestKeys(request, opener.pageSuffixes)) != null
     }
 
     /**

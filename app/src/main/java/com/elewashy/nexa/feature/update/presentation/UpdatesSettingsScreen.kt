@@ -38,10 +38,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,11 +75,12 @@ fun UpdatesSettingsScreen(
 ) {
     val context = LocalContext.current
     val adaptiveInfo = rememberAdaptiveLayoutInfo()
-    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var choosing by rememberSaveable { mutableStateOf(false) }
     val choices by viewModel.choices.collectAsStateWithLifecycle()
+    val isChecking by viewModel.isChecking.collectAsStateWithLifecycle()
+    val checkResult by viewModel.checkResult.collectAsStateWithLifecycle()
     if (choosing) {
         AlertDialog(
             onDismissRequest = { choosing = false },
@@ -102,10 +103,8 @@ fun UpdatesSettingsScreen(
             },
         )
     }
-    var isChecking by remember { mutableStateOf(false) }
-
     val hasUpdate by viewModel.hasUpdate.collectAsStateWithLifecycle()
-    val managerVersion by viewModel.managerVersion.collectAsStateWithLifecycle()
+    val appVersion by viewModel.appVersion.collectAsStateWithLifecycle()
     val updateReleasedAt by viewModel.updateReleasedAt.collectAsStateWithLifecycle()
     val preferencesState by viewModel.preferencesState.collectAsStateWithLifecycle()
 
@@ -116,6 +115,23 @@ fun UpdatesSettingsScreen(
 
     val upToDateMessage = stringResource(R.string.app_up_to_date)
     val checkFailedMessage = stringResource(R.string.update_check_failed)
+
+    LaunchedEffect(checkResult) {
+        val current = checkResult ?: return@LaunchedEffect
+        try {
+            when (current) {
+                UpdatesSettingsViewModel.CheckUpdateResult.UpdateAvailable -> choosing = true
+                is UpdatesSettingsViewModel.CheckUpdateResult.RateLimited ->
+                    snackbarHostState.showSnackbar(current.message)
+                UpdatesSettingsViewModel.CheckUpdateResult.Failed ->
+                    snackbarHostState.showSnackbar(checkFailedMessage)
+                UpdatesSettingsViewModel.CheckUpdateResult.UpToDate ->
+                    snackbarHostState.showSnackbar(upToDateMessage)
+            }
+        } finally {
+            viewModel.onCheckResultHandled()
+        }
+    }
 
     val listState = rememberLazyListState()
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(
@@ -146,24 +162,7 @@ fun UpdatesSettingsScreen(
                         .padding(horizontal = adaptiveInfo.horizontalPadding, vertical = 8.dp)
                         .height(56.dp),
                     enabled = !isChecking && !BuildConfig.DEBUG,
-                    onClick = {
-                        scope.launch {
-                            isChecking = true
-                            try {
-                                when (val result = viewModel.checkUpdates()) {
-                                    UpdatesSettingsViewModel.CheckUpdateResult.UpdateAvailable -> choosing = true
-                                    is UpdatesSettingsViewModel.CheckUpdateResult.RateLimited ->
-                                        snackbarHostState.showSnackbar(result.message)
-                                    UpdatesSettingsViewModel.CheckUpdateResult.Failed ->
-                                        snackbarHostState.showSnackbar(checkFailedMessage)
-                                    UpdatesSettingsViewModel.CheckUpdateResult.UpToDate ->
-                                        snackbarHostState.showSnackbar(upToDateMessage)
-                                }
-                            } finally {
-                                isChecking = false
-                            }
-                        }
-                    },
+                    onClick = viewModel::checkUpdates,
                     shapes = ButtonDefaults.shapes(),
                 ) {
                     if (isChecking) {
@@ -246,7 +245,7 @@ fun UpdatesSettingsScreen(
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                val availableVersion = managerVersion
+                                val availableVersion = appVersion
                                 val releasedAt = updateReleasedAt
                                 val versionText = when {
                                     hasUpdate && availableVersion != null ->

@@ -108,6 +108,16 @@ class DownloadSettingsTest {
         assertTrue(DownloadFilterCategory.entries.all { it.storedId.isNotBlank() })
     }
 
+    @Test
+    fun `media gallery is default layout and tabbed list round trips`() {
+        assertEquals(DownloadManagerLayout.MediaGallery, DownloadManagerLayout.fromStoredValue(0))
+        assertEquals(DownloadManagerLayout.MediaGallery, DownloadManagerLayout.fromStoredValue(Int.MAX_VALUE))
+        assertEquals(
+            DownloadManagerLayout.TabbedList,
+            DownloadManagerLayout.fromStoredValue(DownloadManagerLayout.TabbedList.storedValue),
+        )
+    }
+
     private fun item(name: String, mime: String?) = DownloadItem(
         id = 1,
         url = "https://example.com/$name",

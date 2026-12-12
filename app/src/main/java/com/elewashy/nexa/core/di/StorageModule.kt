@@ -7,7 +7,6 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStoreFile
-import com.elewashy.nexa.core.common.ApplicationScope
 import com.elewashy.nexa.core.common.IoDispatcher
 import com.elewashy.nexa.core.storage.AppPreferences
 import com.elewashy.nexa.core.storage.DataStoreAppPreferences
@@ -20,7 +19,6 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.plus
 import javax.inject.Singleton
 
 /**

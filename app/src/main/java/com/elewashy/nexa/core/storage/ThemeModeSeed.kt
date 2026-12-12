@@ -1,16 +1,23 @@
 package com.elewashy.nexa.core.storage
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.core.content.edit
 import com.elewashy.nexa.core.theme.DEFAULT_THEME_COLOR_ARGB
 import com.elewashy.nexa.ui.theme.AppThemeMode
 
+/** Narrow immutable projection of the four theme preferences needed to render the app chrome. */
+@Immutable
+data class ThemeAppearance(
+    val themeMode: Int = AppThemeMode.SYSTEM,
+    val dynamicColor: Boolean = true,
+    val pureBlack: Boolean = false,
+    val selectedThemeColor: Int = DEFAULT_THEME_COLOR_ARGB,
+)
+
 /**
- * Synchronous cold-start mirror for the small subset of preferences that affect the app theme.
- *
- * Jetpack DataStore remains the source of truth for persisted settings. These values are mirrored
- * to SharedPreferences on every theme write so the first Compose frame can use the last selected
- * appearance without blocking the main thread on DataStore IO.
+ * Synchronous SharedPreferences mirror for theme preferences so the first Compose frame renders
+ * with the user's last selected appearance without blocking on DataStore IO.
  */
 object ThemeModeSeed {
 
@@ -20,11 +27,9 @@ object ThemeModeSeed {
     private const val KEY_PURE_BLACK = "pure_black"
     private const val KEY_SELECTED_THEME_COLOR = "selected_theme_color"
 
-    fun read(context: Context): Int = readThemeSettings(context).themeMode
-
-    fun readThemeSettings(context: Context): AppSettings {
+    fun readThemeAppearance(context: Context): ThemeAppearance {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return AppSettings(
+        return ThemeAppearance(
             themeMode = prefs.getInt(KEY_NIGHT_MODE, AppThemeMode.SYSTEM),
             dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, true),
             pureBlack = prefs.getBoolean(KEY_PURE_BLACK, false),
@@ -32,7 +37,20 @@ object ThemeModeSeed {
         )
     }
 
-    fun write(context: Context, mode: Int) = mirrorThemeMode(context, mode)
+    fun mirrorAll(
+        context: Context,
+        themeMode: Int,
+        dynamicColor: Boolean,
+        pureBlack: Boolean,
+        selectedThemeColor: Int,
+    ) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putInt(KEY_NIGHT_MODE, themeMode)
+            putBoolean(KEY_DYNAMIC_COLOR, dynamicColor)
+            putBoolean(KEY_PURE_BLACK, pureBlack)
+            putInt(KEY_SELECTED_THEME_COLOR, selectedThemeColor)
+        }
+    }
 
     fun mirrorThemeMode(context: Context, mode: Int) {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

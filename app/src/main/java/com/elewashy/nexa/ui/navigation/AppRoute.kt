@@ -2,8 +2,8 @@ package com.elewashy.nexa.ui.navigation
 
 import androidx.navigation3.runtime.NavKey
 import com.elewashy.nexa.feature.adblock.presentation.AdBlockDestination
-import com.elewashy.nexa.feature.downloads.presentation.DownloadsPage
-import com.elewashy.nexa.feature.settings.presentation.settings.SettingsDestination
+import com.elewashy.nexa.feature.downloads.presentation.DownloadsDestination
+import com.elewashy.nexa.feature.settings.presentation.SettingsDestination
 import kotlinx.serialization.Serializable
 
 /**
@@ -31,7 +31,7 @@ sealed interface AppRoute : NavKey {
     data class Update(val assetName: String? = null) : AppRoute
 
     @Serializable
-    data class Downloads(val page: DownloadsPage = DownloadsPage.List) : AppRoute
+    data class Downloads(val page: DownloadsDestination = DownloadsDestination.List) : AppRoute
 
     @Serializable
     data class AdBlock(val page: AdBlockDestination = AdBlockDestination.Dashboard) : AppRoute

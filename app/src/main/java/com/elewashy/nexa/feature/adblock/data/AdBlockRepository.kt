@@ -17,7 +17,7 @@ import com.elewashy.nexa.feature.adblock.data.engine.FilterEngineSnapshot
 import com.elewashy.nexa.feature.adblock.data.lists.BuiltInFilterList
 import com.elewashy.nexa.feature.adblock.data.lists.FilterListSource
 import com.elewashy.nexa.feature.adblock.data.lists.ImportedFilterList
-import com.elewashy.nexa.feature.adblock.data.resources.BrowserResourceRepository
+import com.elewashy.nexa.feature.adblock.data.resources.FilterListCacheRepository
 import com.elewashy.nexa.feature.adblock.data.resources.RemoteResource
 import com.elewashy.nexa.feature.adblock.domain.model.AdBlockStatus
 import com.elewashy.nexa.feature.adblock.domain.model.FilterListInfo
@@ -81,7 +81,7 @@ import javax.inject.Singleton
  *    threads wait for it (bounded by [INITIAL_LOAD_TIMEOUT_MS]) so the first
  *    page of a session is filtered exactly like every other page.
  *  - [refresh] checks the lists (conditional requests, per-list intervals,
- *    failure backoff — see [BrowserResourceRepository]) and recompiles only
+ *    failure backoff — see [FilterListCacheRepository]) and recompiles only
  *    when the cached lists actually changed.
  *  - The active engine is immutable and swapped with a single volatile
  *    write: in-flight requests finish on the old engine, new requests see the
@@ -93,7 +93,7 @@ import javax.inject.Singleton
 @Singleton
 class AdBlockRepository @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    private val resourceRepository: BrowserResourceRepository,
+    private val resourceRepository: FilterListCacheRepository,
     private val filterListRepository: FilterListRepository,
     customRuleRepository: CustomRuleRepository,
     appPreferences: AppPreferences,
@@ -138,7 +138,7 @@ class AdBlockRepository @Inject constructor(
     @Volatile private var compiling = false
     @Volatile private var updating = false
 
-    private val snapshotFile = File(context.noBackupFilesDir, SNAPSHOT_PATH)
+    private val snapshotFile: File by lazy { File(context.noBackupFilesDir, SNAPSHOT_PATH) }
 
     /** Changes with every install/update, so a new build never restores an engine compiled by an older one. */
     private val buildId: String by lazy {
@@ -195,18 +195,11 @@ class AdBlockRepository @Inject constructor(
         }
     }.flowOn(ioDispatcher)
 
-    private val notificationManager =
+    private val notificationManager: NotificationManager by lazy {
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    }
 
     init {
-        NotificationChannels.ensure(
-            notificationManager = notificationManager,
-            id = NotificationChannels.ADBLOCK,
-            name = context.getString(R.string.adblock_channel_name),
-            importance = NotificationManager.IMPORTANCE_LOW,
-            description = context.getString(R.string.adblock_channel_description),
-            showBadge = false,
-        )
         appScope.launch(engineDispatcher) {
             try {
                 LegacyAdBlockData.delete(context)
@@ -482,6 +475,14 @@ class AdBlockRepository @Inject constructor(
     // ── Notifications ───────────────────────────────────────────────────
 
     private fun showUpdatedNotification(updatedLists: Int) {
+        NotificationChannels.ensure(
+            notificationManager = notificationManager,
+            id = NotificationChannels.ADBLOCK,
+            name = context.getString(R.string.adblock_channel_name),
+            importance = NotificationManager.IMPORTANCE_LOW,
+            description = context.getString(R.string.adblock_channel_description),
+            showBadge = false,
+        )
         val notification = NotificationCompat.Builder(context, NotificationChannels.ADBLOCK)
             .setSmallIcon(R.drawable.ic_stat_update)
             .setContentTitle(context.getString(R.string.adblock_update))

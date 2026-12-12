@@ -6,11 +6,14 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.elewashy.nexa.core.data.persistence.NexaDatabase
 import com.elewashy.nexa.feature.downloads.data.persistence.DownloadStore
+import com.elewashy.nexa.feature.downloads.data.persistence.LegacyDownloadStateReader
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -28,15 +31,32 @@ import org.robolectric.Shadows.shadowOf
 @RunWith(RobolectricTestRunner::class)
 class DownloadRepositoryLegacyImportTest {
 
+    private val openDbs = mutableListOf<NexaDatabase>()
+    private val openScopes = mutableListOf<CoroutineScope>()
+
+    @After
+    fun tearDown() {
+        openScopes.forEach { it.cancel() }
+        openScopes.clear()
+        openDbs.forEach { it.close() }
+        openDbs.clear()
+    }
+
+    private fun openDb(context: Context): NexaDatabase =
+        Room.inMemoryDatabaseBuilder(context, NexaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+            .also(openDbs::add)
+
+    private fun openScope(): CoroutineScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Default).also(openScopes::add)
+
     private fun newRepository(
         context: Context = ApplicationProvider.getApplicationContext(),
     ): Pair<DownloadRepositoryImpl, DownloadStore> {
-        val db = Room.inMemoryDatabaseBuilder(context, NexaDatabase::class.java)
-            .allowMainThreadQueries()
-            .build()
+        val db = openDb(context)
         val store = DownloadStore(db, Dispatchers.IO)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        return DownloadRepositoryImpl(context, scope, store) to store
+        return DownloadRepositoryImpl(context, openScope(), store) to store
     }
 
     private fun awaitRestoredDownloads(repository: DownloadRepository, expectedCount: Int) {
@@ -247,5 +267,48 @@ class DownloadRepositoryLegacyImportTest {
         assertEquals("resume state must survive an unresumed flush", 2, segments.size)
         assertEquals(499L, segments[0].downloadedBytes)
         assertEquals(1L, segments[1].downloadedBytes)
+    }
+
+    @Test
+    fun `stray legacy file is retired without duplicate import`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = openDb(context)
+        val store = DownloadStore(db, Dispatchers.IO)
+        val legacyJson = """
+            {
+              "lastId": 2,
+              "items": [
+                {"id": 1, "url": "https://a.example/", "fileName": "a.bin",
+                 "filePath": "/storage/a.bin", "status": "COMPLETED", "createdAt": 1},
+                {"id": 2, "url": "https://b.example/", "fileName": "b.bin",
+                 "filePath": "/storage/b.bin", "status": "PAUSED", "createdAt": 2}
+              ],
+              "segments": {}
+            }
+        """.trimIndent()
+
+        val state = LegacyDownloadStateReader.read(legacyJson)!!
+        runBlocking { store.importLegacy(state) }
+        assertEquals(2, runBlocking { store.count() })
+
+        val legacy = File(context.filesDir, "download_state.json")
+        legacy.writeText(legacyJson)
+
+        val repository = DownloadRepositoryImpl(context, openScope(), store)
+        repository.downloads
+
+        val deadline = System.currentTimeMillis() + 5000
+        while (System.currentTimeMillis() < deadline && legacy.exists()) {
+            Thread.sleep(50)
+        }
+
+        assertFalse("legacy file must be archived", legacy.exists())
+        assertTrue(
+            "expected an .imported- archive",
+            context.filesDir.listFiles().orEmpty().any {
+                it.name.startsWith("download_state.json.imported-")
+            },
+        )
+        assertEquals("no duplicate import", 2, runBlocking { store.count() })
     }
 }

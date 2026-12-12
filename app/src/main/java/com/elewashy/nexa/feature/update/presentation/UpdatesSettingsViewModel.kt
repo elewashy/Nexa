@@ -6,12 +6,15 @@ import androidx.lifecycle.viewModelScope
 import com.elewashy.nexa.R
 import com.elewashy.nexa.core.storage.AppPreferences
 import com.elewashy.nexa.feature.update.data.GitHubRateLimitedException
-import com.elewashy.nexa.feature.update.domain.ManagerUpdateRepository
+import com.elewashy.nexa.feature.update.domain.AppUpdateRepository
 import com.elewashy.nexa.feature.update.domain.model.UpdateInstallationMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -24,15 +27,15 @@ import javax.inject.Inject
 @HiltViewModel
 class UpdatesSettingsViewModel @Inject constructor(
     @param:ApplicationContext private val appContext: Context,
-    private val managerUpdateRepository: ManagerUpdateRepository,
+    private val appUpdateRepository: AppUpdateRepository,
     private val appPreferences: AppPreferences,
 ) : ViewModel() {
 
-    val choices = managerUpdateRepository.choices
+    val choices = appUpdateRepository.choices
 
-    val managerVersion: StateFlow<String?> = managerUpdateRepository.version
-    val hasUpdate: StateFlow<Boolean> = managerUpdateRepository.hasUpdate
-    val updateReleasedAt = managerUpdateRepository.releasedAt
+    val appVersion: StateFlow<String?> = appUpdateRepository.version
+    val hasUpdate: StateFlow<Boolean> = appUpdateRepository.hasUpdate
+    val updateReleasedAt = appUpdateRepository.releasedAt
 
     val preferencesState: StateFlow<UpdatesPreferencesState?> = appPreferences.settings
         .map { settings ->
@@ -47,22 +50,38 @@ class UpdatesSettingsViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    suspend fun checkUpdates(): CheckUpdateResult {
-        return try {
-            if (managerUpdateRepository.getUpdateOrNull(refetch = true) != null) {
-                CheckUpdateResult.UpdateAvailable
-            } else {
-                CheckUpdateResult.UpToDate
+    private val _isChecking = MutableStateFlow(false)
+    val isChecking: StateFlow<Boolean> = _isChecking.asStateFlow()
+
+    private val _checkResult = MutableStateFlow<CheckUpdateResult?>(null)
+    val checkResult: StateFlow<CheckUpdateResult?> = _checkResult.asStateFlow()
+
+    fun checkUpdates() {
+        if (_isChecking.value) return
+        _isChecking.value = true
+        viewModelScope.launch {
+            try {
+                _checkResult.value = try {
+                    if (appUpdateRepository.getUpdateOrNull(refetch = true) != null) {
+                        CheckUpdateResult.UpdateAvailable
+                    } else {
+                        CheckUpdateResult.UpToDate
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: GitHubRateLimitedException) {
+                    CheckUpdateResult.RateLimited(appContext.getString(R.string.github_rate_limit_reached))
+                } catch (_: Exception) {
+                    CheckUpdateResult.Failed
+                }
+            } finally {
+                _isChecking.value = false
             }
-        } catch (e: GitHubRateLimitedException) {
-            // GitHub 403/429 (unauthenticated limit). Surface a friendly,
-            // actionable message instead of a generic failure.
-            CheckUpdateResult.RateLimited(
-                appContext.getString(R.string.github_rate_limit_reached)
-            )
-        } catch (e: Exception) {
-            CheckUpdateResult.Failed
         }
+    }
+
+    fun onCheckResultHandled() {
+        _checkResult.value = null
     }
 
     fun setAutoUpdateCheck(enabled: Boolean) {
@@ -76,14 +95,14 @@ class UpdatesSettingsViewModel @Inject constructor(
     fun setIncludePreReleaseUpdates(enabled: Boolean) {
         viewModelScope.launch {
             appPreferences.setIncludePreReleaseUpdates(enabled)
-            managerUpdateRepository.invalidate()
+            appUpdateRepository.invalidate()
         }
     }
 
     fun setPreReleaseInstallationMode(mode: UpdateInstallationMode) {
         viewModelScope.launch {
             appPreferences.setPreReleaseInstallationMode(mode.storedValue)
-            managerUpdateRepository.invalidate()
+            appUpdateRepository.invalidate()
         }
     }
 

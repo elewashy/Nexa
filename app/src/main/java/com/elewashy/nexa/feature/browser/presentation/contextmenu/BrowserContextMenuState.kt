@@ -3,7 +3,7 @@ package com.elewashy.nexa.feature.browser.presentation.contextmenu
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.elewashy.nexa.feature.tabs.domain.model.BrowsingMode
+import com.elewashy.nexa.feature.browser.domain.tabs.model.BrowsingMode
 
 /**
  * What the browser's long-press menu is showing, if anything.
@@ -91,15 +91,9 @@ class BrowserContextMenuState {
 
 /** Attaches a probed [link] to the target, keeping the image the hit already reported. */
 internal fun BrowserContextMenuTarget.withLink(link: LinkInfo): BrowserContextMenuTarget {
-    val image = image ?: link.image
-    return when (this) {
-        is BrowserContextMenuTarget.Link -> BrowserContextMenuTarget.Link(
-            link = link.copy(image = image),
-            image = image,
-        )
-        is BrowserContextMenuTarget.Image -> BrowserContextMenuTarget.Link(
-            link = link.copy(image = image),
-            image = image,
-        )
-    }
+    val mergedImage = image ?: link.image
+    return BrowserContextMenuTarget.Link(
+        link = link.copy(image = mergedImage),
+        image = mergedImage,
+    )
 }

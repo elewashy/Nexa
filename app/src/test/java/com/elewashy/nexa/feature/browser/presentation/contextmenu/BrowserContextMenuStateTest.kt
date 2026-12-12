@@ -1,6 +1,6 @@
 package com.elewashy.nexa.feature.browser.presentation.contextmenu
 
-import com.elewashy.nexa.feature.tabs.domain.model.BrowsingMode
+import com.elewashy.nexa.feature.browser.domain.tabs.model.BrowsingMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -194,21 +194,5 @@ class BrowserContextMenuStateTest {
 
         assertEquals(webLink, state.target?.link)
         assertEquals(1, state.sections.size)
-    }
-
-    @Test
-    fun `the menu remembers the tab mode it was opened for`() {
-        val state = BrowserContextMenuState()
-
-        val probeId = 1
-        state.show(
-            probeId = probeId,
-            target = BrowserContextMenuTarget.Link(webLink),
-            mode = BrowsingMode.Private,
-            privateBrowsingAvailable = true,
-        )
-
-        // Dispatch reads this mode, so a private page's link can never open a normal tab.
-        assertEquals(BrowsingMode.Private, state.mode)
     }
 }

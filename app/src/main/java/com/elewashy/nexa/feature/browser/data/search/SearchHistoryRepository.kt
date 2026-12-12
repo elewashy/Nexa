@@ -1,5 +1,6 @@
 package com.elewashy.nexa.feature.browser.data.search
 
+import com.elewashy.nexa.core.util.escapeLikePattern
 import javax.inject.Inject
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Singleton
@@ -37,9 +38,6 @@ class SearchHistoryRepositoryImpl @Inject constructor(
         val pattern = "%${normalized.escapeLikePattern()}%"
         return dao.matching(pattern, limit.coerceIn(1, MAX_RESULTS))
     }
-
-    private fun String.escapeLikePattern(): String =
-        replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
     private companion object {
         val WHITESPACE = Regex("\\s+")

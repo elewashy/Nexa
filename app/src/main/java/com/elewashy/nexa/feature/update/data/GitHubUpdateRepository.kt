@@ -4,6 +4,7 @@ import android.content.Context
 import com.elewashy.nexa.BuildConfig
 import com.elewashy.nexa.core.common.IoDispatcher
 import com.elewashy.nexa.core.network.HttpClientProvider
+import com.elewashy.nexa.core.network.awaitResponse
 import com.elewashy.nexa.feature.update.data.dto.GitHubReleaseDto
 import com.elewashy.nexa.feature.update.domain.model.ReleaseHistoryEntry
 import com.elewashy.nexa.feature.update.domain.model.ReleaseInfo
@@ -31,22 +32,27 @@ class GitHubUpdateRepository @Inject constructor(
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) : UpdateRepository {
 
-    private val etagCache = EtagCache(File(context.cacheDir, "github-api-cache"))
+    private val etagCache by lazy { EtagCache(File(context.cacheDir, "github-api-cache")) }
 
     @Volatile
-    private var releasesCache: List<GitHubReleaseDto>? = null
+    private var releasesCache: CachedReleases? = null
 
     override suspend fun getInstallableReleases(
         includePrereleases: Boolean,
         installationMode: UpdateInstallationMode,
     ): List<ReleaseInfo> = withContext(ioDispatcher) {
-        fetchReleasesFromNetwork().filter { !it.draft && (includePrereleases || !it.prerelease) }
+        fetchReleasesFromNetwork()
+            .also { releasesCache = CachedReleases(it, System.nanoTime()) }
+            .filter { !it.draft && (includePrereleases || !it.prerelease) }
             .mapNotNull { it.toReleaseInfo(installationMode) }
     }
 
     override suspend fun getReleases(includePrereleases: Boolean): List<ReleaseHistoryEntry> =
         withContext(ioDispatcher) {
-            val releases = releasesCache ?: fetchReleasesFromNetwork().also { releasesCache = it }
+            val cached = releasesCache?.takeIf { System.nanoTime() - it.fetchedAtNanos < RELEASES_CACHE_TTL_NANOS }
+            val releases = cached?.releases ?: fetchReleasesFromNetwork().also {
+                releasesCache = CachedReleases(it, System.nanoTime())
+            }
             releases
                 .filter { !it.draft && (includePrereleases || !it.prerelease) }
                 // One malformed release must not fail the whole changelog list.
@@ -55,7 +61,7 @@ class GitHubUpdateRepository @Inject constructor(
                 }
         }
 
-    private fun fetchReleasesFromNetwork(): List<GitHubReleaseDto> {
+    private suspend fun fetchReleasesFromNetwork(): List<GitHubReleaseDto> {
         val type = object : TypeToken<List<GitHubReleaseDto>>() {}.type
         return buildList {
             var page = 1
@@ -73,7 +79,7 @@ class GitHubUpdateRepository @Inject constructor(
      * against GitHub's 60 req/h unauthenticated budget, so every endpoint is
      * cached on disk (etag + body) and revalidated instead of refetched.
      */
-    private fun executeGithubGet(url: String): String {
+    private suspend fun executeGithubGet(url: String): String {
         val cached = etagCache.read(url)
         val request = Request.Builder()
             .url(url)
@@ -82,7 +88,7 @@ class GitHubUpdateRepository @Inject constructor(
             .get()
             .build()
 
-        httpClientProvider.client.newCall(request).execute().use { response ->
+        httpClientProvider.client.newCall(request).awaitResponse().use { response ->
             when {
                 response.code == 304 -> {
                     return cached?.body ?: throw Exception("ETag cache lost for $url")
@@ -114,27 +120,44 @@ class GitHubUpdateRepository @Inject constructor(
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "Nexa/${BuildConfig.VERSION_NAME}")
 
-    /** Per-endpoint ETag + body cache, keyed by a hash of the URL. */
-    private class EtagCache(dir: File) {
+    private class CachedReleases(
+        val releases: List<GitHubReleaseDto>,
+        val fetchedAtNanos: Long,
+    )
 
-        private val dir = dir.apply { mkdirs() }
+    /** Atomic per-endpoint ETag + body cache, keyed by a hash of the URL. */
+    private class EtagCache(private val dir: File) {
+
+        private val lock = Any()
 
         class Entry(val etag: String, val body: String)
 
-        fun read(url: String): Entry? {
-            val key = key(url)
-            val etag = runCatching { File(dir, "$key.etag").readText() }.getOrNull()
-            if (etag.isNullOrBlank()) return null
-            val body = runCatching { File(dir, "$key.body").readText() }.getOrNull()
-                ?: return null
-            return Entry(etag, body)
+        fun read(url: String): Entry? = synchronized(lock) {
+            val file = File(dir, "${key(url)}.cache")
+            val text = runCatching { file.readText() }.getOrNull() ?: return null
+            val newline = text.indexOf('\n')
+            if (newline <= 0) return null
+            val etag = text.substring(0, newline).trim()
+            if (etag.isEmpty()) return null
+            Entry(etag, text.substring(newline + 1))
         }
 
-        fun write(url: String, etag: String, body: String) {
+        fun write(url: String, etag: String, body: String) = synchronized(lock) {
             try {
+                dir.mkdirs()
                 val key = key(url)
-                File(dir, "$key.body").writeText(body)
-                File(dir, "$key.etag").writeText(etag)
+                val target = File(dir, "$key.cache")
+                val tmp = File.createTempFile("$key-", ".tmp", dir)
+                try {
+                    tmp.writeText("$etag\n$body")
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                } catch (e: Exception) {
+                    tmp.delete()
+                    throw e
+                }
             } catch (_: Exception) {
                 // Best-effort cache write; failures must not break update checks.
             }
@@ -149,5 +172,6 @@ class GitHubUpdateRepository @Inject constructor(
     private companion object {
         const val API_BASE = "https://api.github.com/repos/elewashy/Nexa"
         const val PER_PAGE = 30
+        const val RELEASES_CACHE_TTL_NANOS = 5L * 60 * 1_000_000_000L
     }
 }

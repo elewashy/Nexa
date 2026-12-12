@@ -42,6 +42,7 @@ class CosmeticFilter internal constructor(
 
     /** Whether this site-specific filter applies to [frame], embedded in [top] (null = top level). */
     internal fun appliesTo(frame: HostContext, top: HostContext?): Boolean {
+        if (domains != null && domains.isExcluded(frame)) return false
         val positive = ancestors != null || hostRegexes != null
         if (domains != null && (domains.hasIncludes || !positive) && domains.matches(frame)) return true
         if (hostRegexes != null && hostRegexes.any { it.containsMatchIn(frame.host) }) return true

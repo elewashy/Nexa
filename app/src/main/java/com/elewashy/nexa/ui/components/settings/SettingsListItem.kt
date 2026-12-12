@@ -28,10 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.elewashy.nexa.ui.icons.Check
 import com.elewashy.nexa.ui.icons.Close
 
-/**
- * Exact port of the reference [ListSection] component.
- * Groups settings rows with an optional titled header, clipped to [MaterialTheme.shapes.large].
- */
+/** Groups settings rows with an optional titled header, clipped to [MaterialTheme.shapes.large]. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ListSection(
@@ -73,10 +70,7 @@ fun ListSection(
     }
 }
 
-/**
- * Exact port of the reference [SettingsListItem] — backed by [SegmentedListItem]
- * with [MaterialTheme.colorScheme.surfaceContainerLow] container color.
- */
+/** Settings row backed by [SegmentedListItem] with [MaterialTheme.colorScheme.surfaceContainerLow]. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SettingsListItem(

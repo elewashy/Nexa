@@ -7,26 +7,25 @@ import com.elewashy.nexa.feature.downloads.presentation.settings.DownloadSetting
 import com.elewashy.nexa.ui.navigation.AppNavigator
 import com.elewashy.nexa.ui.navigation.AppRoute
 
-/** Pages of the Download Manager. */
-enum class DownloadsPage {
+/** Destinations of the Download Manager. */
+enum class DownloadsDestination {
     List,
     Settings,
     Layout,
 }
 
-/** The Download Manager's pages: list → settings → layout. */
 fun EntryProviderScope<AppRoute>.downloadsEntries(navigator: AppNavigator) {
     entry<AppRoute.Downloads> { route ->
         when (route.page) {
-            DownloadsPage.List -> DownloadsRoute(
+            DownloadsDestination.List -> DownloadsRoute(
                 onBackClick = navigator::back,
-                onSettingsClick = { navigator.navigate(AppRoute.Downloads(DownloadsPage.Settings)) },
+                onSettingsClick = { navigator.navigate(AppRoute.Downloads(DownloadsDestination.Settings)) },
             )
-            DownloadsPage.Settings -> DownloadSettingsRoute(
+            DownloadsDestination.Settings -> DownloadSettingsRoute(
                 onBackClick = navigator::back,
-                onDesignClick = { navigator.navigate(AppRoute.Downloads(DownloadsPage.Layout)) },
+                onDesignClick = { navigator.navigate(AppRoute.Downloads(DownloadsDestination.Layout)) },
             )
-            DownloadsPage.Layout -> DownloadLayoutSettingsRoute(onBackClick = navigator::back)
+            DownloadsDestination.Layout -> DownloadLayoutSettingsRoute(onBackClick = navigator::back)
         }
     }
 }

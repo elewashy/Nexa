@@ -63,8 +63,9 @@ fun SiteFavicon(
         .background(containerColor)
 
     if (runtimeBitmap != null && !runtimeBitmap.isRecycled) {
+        val imageBitmap = remember(runtimeBitmap) { runtimeBitmap.asImageBitmap() }
         Image(
-            bitmap = runtimeBitmap.asImageBitmap(),
+            bitmap = imageBitmap,
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = containerModifier,

@@ -5,16 +5,7 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-/**
- * One bookmark per URL — the UNIQUE index on [url] is the schema's explicit
- * duplicate policy: re-adding an already-bookmarked URL toggles it off
- * instead of creating a second row.
- *
- * Listing is chronological ([createdAt] DESC). Search uses LIKE '%q%' on
- * url/title, which cannot use an index at bookmark scale — same rationale as
- * history; no premature index. A future folders/tags version adds a column
- * or join table without touching these row semantics.
- */
+/** One bookmark per URL (enforced by the unique index on [url]). */
 @Entity(
     tableName = "bookmarks",
     indices = [

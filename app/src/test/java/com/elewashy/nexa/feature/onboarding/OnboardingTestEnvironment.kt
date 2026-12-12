@@ -8,7 +8,7 @@ import com.elewashy.nexa.core.common.DispatcherProvider
 import com.elewashy.nexa.core.data.persistence.NexaDatabase
 import com.elewashy.nexa.core.storage.DataStoreAppPreferences
 import com.elewashy.nexa.feature.onboarding.domain.usecase.CompleteOnboardingUseCase
-import com.elewashy.nexa.feature.tabs.data.TabRepositoryImpl
+import com.elewashy.nexa.feature.browser.data.tabs.TabRepositoryImpl
 import java.io.Closeable
 import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher

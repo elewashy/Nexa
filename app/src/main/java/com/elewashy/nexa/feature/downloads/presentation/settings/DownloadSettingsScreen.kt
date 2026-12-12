@@ -18,7 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -60,6 +59,7 @@ import com.elewashy.nexa.ui.components.common.AppTopBar
 import com.elewashy.nexa.ui.components.settings.ExpressiveListIcon
 import com.elewashy.nexa.ui.components.settings.ListSection
 import com.elewashy.nexa.ui.components.settings.SettingsListItem
+import com.elewashy.nexa.ui.components.settings.SettingsLoadingContent
 import com.elewashy.nexa.ui.components.settings.SwitchSettingsItem
 import com.elewashy.nexa.ui.icons.Download
 import com.elewashy.nexa.ui.icons.FilterList
@@ -77,7 +77,11 @@ fun DownloadSettingsRoute(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val loadedState = state
     if (loadedState == null) {
-        LoadingSettingsScaffold(onBackClick = onBackClick, title = stringResource(R.string.download_settings_title))
+        Scaffold(
+            topBar = { AppTopBar(title = stringResource(R.string.download_settings_title), onBackClick = onBackClick) },
+        ) { padding ->
+            SettingsLoadingContent(modifier = Modifier.padding(padding))
+        }
         return
     }
     DownloadSettingsScreen(
@@ -131,67 +135,70 @@ private fun DownloadSettingsScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(vertical = 12.dp),
             ) {
-                val sections = remember(state.layout) {
-                    DownloadSettingsCatalog.sectionsFor(state.layout)
+                ListSection(
+                    title = stringResource(R.string.download_settings_appearance),
+                    leadingContent = {
+                        Icon(Palette, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                ) {
+                    SettingsListItem(
+                        headlineContent = stringResource(R.string.download_layout_title),
+                        supportingContent = stringResource(state.layout.labelRes),
+                        leadingContent = { ExpressiveListIcon(icon = Settings) },
+                        onClick = onDesignClick,
+                    )
+                    SwitchSettingsItem(
+                        headlineContent = stringResource(R.string.visual_video_presentation),
+                        supportingContent = stringResource(R.string.visual_video_presentation_desc),
+                        checked = state.visualVideoPresentation,
+                        onCheckedChange = onVisualVideoPresentationChange,
+                    )
                 }
-                sections.forEach { visibleSection ->
+
+                ListSection(
+                    title = stringResource(R.string.download_settings_transfers),
+                    leadingContent = {
+                        Icon(Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                ) {
+                    ConcurrentDownloadsSetting(
+                        value = concurrentDraft,
+                        onValueChange = { concurrentDraft = it },
+                        onValueChangeFinished = { onConcurrentChange(concurrentDraft) },
+                    )
+                    SettingsListItem(
+                        headlineContent = stringResource(R.string.download_speed_limit),
+                        supportingContent = speedLimitLabel(state.speedLimitBytesPerSecond),
+                        leadingContent = { ExpressiveListIcon(icon = Speed) },
+                        onClick = { speedDialog = SpeedDialog.Options },
+                    )
+                    SwitchSettingsItem(
+                        headlineContent = stringResource(R.string.auto_retry_downloads),
+                        supportingContent = stringResource(R.string.auto_retry_downloads_desc),
+                        checked = state.autoRetry,
+                        onCheckedChange = onAutoRetryChange,
+                    )
+                }
+
+                if (state.layout == DownloadManagerLayout.MediaGallery) {
                     ListSection(
-                        title = stringResource(visibleSection.section.titleRes()),
+                        title = stringResource(R.string.download_filters_title),
                         leadingContent = {
-                            Icon(
-                                imageVector = visibleSection.section.icon(),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
+                            Icon(FilterList, contentDescription = null, modifier = Modifier.size(18.dp))
                         },
                     ) {
-                        visibleSection.settings.forEach { setting ->
-                            when (setting) {
-                                DownloadSettingKey.Design -> SettingsListItem(
-                                    headlineContent = stringResource(R.string.download_layout_title),
-                                    supportingContent = stringResource(state.layout.labelRes),
-                                    leadingContent = { ExpressiveListIcon(icon = Settings) },
-                                    onClick = onDesignClick,
-                                )
-                                DownloadSettingKey.VideoPreviewCards -> SwitchSettingsItem(
-                                    headlineContent = stringResource(R.string.visual_video_presentation),
-                                    supportingContent = stringResource(R.string.visual_video_presentation_desc),
-                                    checked = state.visualVideoPresentation,
-                                    onCheckedChange = onVisualVideoPresentationChange,
-                                )
-                                DownloadSettingKey.ConcurrentDownloads -> ConcurrentDownloadsSetting(
-                                    value = concurrentDraft,
-                                    onValueChange = { concurrentDraft = it },
-                                    onValueChangeFinished = { onConcurrentChange(concurrentDraft) },
-                                )
-                                DownloadSettingKey.SpeedLimit -> SettingsListItem(
-                                    headlineContent = stringResource(R.string.download_speed_limit),
-                                    supportingContent = speedLimitLabel(state.speedLimitBytesPerSecond),
-                                    leadingContent = { ExpressiveListIcon(icon = Speed) },
-                                    onClick = { speedDialog = SpeedDialog.Options },
-                                )
-                                DownloadSettingKey.AutomaticRetry -> SwitchSettingsItem(
-                                    headlineContent = stringResource(R.string.auto_retry_downloads),
-                                    supportingContent = stringResource(R.string.auto_retry_downloads_desc),
-                                    checked = state.autoRetry,
-                                    onCheckedChange = onAutoRetryChange,
-                                )
-                                DownloadSettingKey.FilterCounts -> SwitchSettingsItem(
-                                    headlineContent = stringResource(R.string.download_filter_counts),
-                                    supportingContent = stringResource(R.string.download_filter_counts_desc),
-                                    checked = state.showFilterCounts,
-                                    onCheckedChange = onShowFilterCountsChange,
-                                )
-                                DownloadSettingKey.FilterCategories -> {
-                                    DownloadFilterCategory.entries.forEach { category ->
-                                        SwitchSettingsItem(
-                                            headlineContent = stringResource(category.labelRes),
-                                            checked = category in state.enabledFilters,
-                                            onCheckedChange = { onFilterToggle(category) },
-                                        )
-                                    }
-                                }
-                            }
+                        SwitchSettingsItem(
+                            headlineContent = stringResource(R.string.download_filter_counts),
+                            supportingContent = stringResource(R.string.download_filter_counts_desc),
+                            checked = state.showFilterCounts,
+                            onCheckedChange = onShowFilterCountsChange,
+                        )
+                        DownloadFilterCategory.entries.forEach { category ->
+                            SwitchSettingsItem(
+                                headlineContent = stringResource(category.labelRes),
+                                checked = category in state.enabledFilters,
+                                onCheckedChange = { onFilterToggle(category) },
+                            )
                         }
                     }
                 }
@@ -374,18 +381,6 @@ private fun SpeedLimitChoice(label: String, selected: Boolean, onClick: () -> Un
     }
 }
 
-private fun DownloadSettingsSection.titleRes(): Int = when (this) {
-    DownloadSettingsSection.Appearance -> R.string.download_settings_appearance
-    DownloadSettingsSection.Transfers -> R.string.download_settings_transfers
-    DownloadSettingsSection.Filters -> R.string.download_filters_title
-}
-
-private fun DownloadSettingsSection.icon(): ImageVector = when (this) {
-    DownloadSettingsSection.Appearance -> Palette
-    DownloadSettingsSection.Transfers -> Download
-    DownloadSettingsSection.Filters -> FilterList
-}
-
 @Composable
 private fun speedLimitLabel(bytesPerSecond: Long): String = when {
     bytesPerSecond == DownloadSettingsDefaults.UNLIMITED_SPEED_BYTES_PER_SECOND ->
@@ -393,19 +388,6 @@ private fun speedLimitLabel(bytesPerSecond: Long): String = when {
     bytesPerSecond % BYTES_PER_MIB == 0L ->
         stringResource(R.string.download_speed_mbps, bytesPerSecond / BYTES_PER_MIB)
     else -> stringResource(R.string.download_speed_kbps, (bytesPerSecond / BYTES_PER_KIB).toInt())
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun LoadingSettingsScaffold(onBackClick: () -> Unit, title: String) {
-    Scaffold(
-        topBar = { AppTopBar(title = title, onBackClick = onBackClick) },
-    ) { padding ->
-        Box(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentAlignment = Alignment.Center,
-        ) { LoadingIndicator() }
-    }
 }
 
 private enum class SpeedDialog { Options, Custom }

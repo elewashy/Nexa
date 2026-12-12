@@ -159,10 +159,14 @@ private fun LeadingIcon(
     val activeProgress = item.status == DownloadStatus.DOWNLOADING ||
         item.status == DownloadStatus.PAUSED
     var animateCompletion by remember(item.id) { mutableStateOf(activeProgress) }
-    val animatedProgress = remember(item.id) { Animatable(0f) }
     val targetProgress = (item.progress / 100f).coerceIn(0f, 1f)
+    val animatedProgress = remember(item.id) { Animatable(targetProgress) }
     LaunchedEffect(activeProgress, item.status, targetProgress) {
         if (activeProgress) animateCompletion = true
+        if (!activeProgress && !animateCompletion) {
+            if (animatedProgress.value != targetProgress) animatedProgress.snapTo(targetProgress)
+            return@LaunchedEffect
+        }
         animatedProgress.animateTo(
             targetValue = targetProgress,
             animationSpec = tween(durationMillis = PROGRESS_ANIMATION_MS, easing = LinearEasing),

@@ -1,7 +1,7 @@
 package com.elewashy.nexa.feature.adblock.data.resources
 
 /**
- * A remote file downloaded and cached by [BrowserResourceRepository].
+ * A remote file downloaded and cached by [FilterListCacheRepository].
  *
  * @property key stable persistence key; prefixes the cache metadata, so it must never change for a resource.
  * @property cacheFileName path of the cached copy, relative to the resource directory.

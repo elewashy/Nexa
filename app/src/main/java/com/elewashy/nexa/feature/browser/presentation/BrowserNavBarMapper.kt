@@ -1,10 +1,10 @@
 package com.elewashy.nexa.feature.browser.presentation
 
 import com.elewashy.nexa.core.util.SafeUrls.isSafeLoadableUrl
-import com.elewashy.nexa.feature.tabs.domain.model.BrowsingMode
-import com.elewashy.nexa.feature.tabs.domain.model.TabWorkspaceState
-import com.elewashy.nexa.ui.components.navigation.BrowserNavBarState
-import com.elewashy.nexa.ui.components.navigation.BrowserTabChip
+import com.elewashy.nexa.feature.browser.domain.tabs.model.BrowsingMode
+import com.elewashy.nexa.feature.browser.domain.tabs.model.TabWorkspaceState
+import com.elewashy.nexa.feature.browser.presentation.chrome.BrowserNavBarState
+import com.elewashy.nexa.feature.browser.presentation.chrome.BrowserTabChip
 
 internal fun BrowserUiState.toNavBarState(
     addressPreviewVisible: Boolean,
@@ -17,22 +17,16 @@ internal fun BrowserUiState.toNavBarState(
         backEnabled = backButtonEnabled ||
             workspace.activeTabId?.let(workspace::openerOf) != null,
         forwardEnabled = forwardButtonEnabled,
-        refreshVisible = refreshButtonVisible,
-        homeVisible = goButtonVisible,
-        moreOptionsVisible = moreOptionsVisible,
-        linkButtonVisible = linkButtonVisible,
         addressPreviewVisible = addressPreviewVisible,
-        urlText = topSearchBarText,
-        pageTitle = pageTitle,
+        urlText = currentUrl,
         progressPercent = (progress as? ProgressState.Loading)
             ?.percent
             ?.takeIf { it in 1..99 },
-        currentUrl = topSearchBarText.ifBlank { null },
+        currentUrl = currentUrl.ifBlank { null },
         tabCount = workspace.tabs.count { it.browsingMode == activeMode }.coerceAtLeast(1),
         isPrivate = activeMode == BrowsingMode.Private,
-        canBookmarkCurrentPage = isSafeLoadableUrl(topSearchBarText),
+        canBookmarkCurrentPage = isSafeLoadableUrl(currentUrl),
         isCurrentPageBookmarked = isCurrentPageBookmarked,
-        // The tab strip mirrors the tab counter: only tabs of the mode on screen.
         tabs = workspace.tabs
             .filter { it.browsingMode == activeMode }
             .map { tab ->

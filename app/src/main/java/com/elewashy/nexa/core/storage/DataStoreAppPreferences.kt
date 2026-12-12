@@ -22,6 +22,7 @@ import com.elewashy.nexa.core.common.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -41,39 +42,107 @@ class DataStoreAppPreferences @Inject constructor(
 
     init {
         appScope.launch {
-            settings
-                .map { ThemeSeedSnapshot(it.themeMode, it.dynamicColor, it.pureBlack, it.selectedThemeColor) }
+            // One-time migration: seed DataStore from legacy SharedPrefs on pre-DataStore installs.
+            if (!hasStoredThemeMode.first()) {
+                setThemeMode(ThemeModeSeed.readThemeAppearance(context).themeMode)
+            }
+            dataStore.data
+                .map { prefs ->
+                    ThemeAppearance(
+                        themeMode = prefs[KEY_THEME_MODE] ?: AppThemeMode.SYSTEM,
+                        dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: true,
+                        pureBlack = prefs[KEY_PURE_BLACK] ?: false,
+                        selectedThemeColor = prefs[KEY_SELECTED_THEME_COLOR] ?: DEFAULT_THEME_COLOR_ARGB,
+                    )
+                }
                 .distinctUntilChanged()
-                .collect { snapshot -> snapshot.mirrorTo(context) }
+                .collect { appearance ->
+                    ThemeModeSeed.mirrorAll(
+                        context = context,
+                        themeMode = appearance.themeMode,
+                        dynamicColor = appearance.dynamicColor,
+                        pureBlack = appearance.pureBlack,
+                        selectedThemeColor = appearance.selectedThemeColor,
+                    )
+                }
         }
     }
 
-    override val themeMode: Flow<Int> = settings.map { it.themeMode }.distinctUntilChanged()
-    override val hasStoredThemeMode: Flow<Boolean> = settings.map { it.hasStoredThemeMode }.distinctUntilChanged()
-    override val dynamicColor: Flow<Boolean> = settings.map { it.dynamicColor }.distinctUntilChanged()
-    override val pureBlack: Flow<Boolean> = settings.map { it.pureBlack }.distinctUntilChanged()
-    override val highRefreshRate: Flow<Boolean> = settings.map { it.highRefreshRate }.distinctUntilChanged()
-    override val selectedThemeColor: Flow<Int> = settings.map { it.selectedThemeColor }.distinctUntilChanged()
-    override val onboardingCompleted: Flow<Boolean> = settings.map { it.onboardingCompleted }.distinctUntilChanged()
-    override val languageTag: Flow<String?> = settings.map { it.languageTag }.distinctUntilChanged()
-    override val autoUpdateCheck: Flow<Boolean> = settings.map { it.autoUpdateCheck }.distinctUntilChanged()
-    override val showUpdateDialogOnLaunch: Flow<Boolean> = settings.map { it.showUpdateDialogOnLaunch }.distinctUntilChanged()
-    override val videoDownloadButton: Flow<Boolean> = settings.map { it.videoDownloadButton }.distinctUntilChanged()
-    override val browserNavigationBarPosition: Flow<Int> = settings.map { it.browserNavigationBarPosition }.distinctUntilChanged()
-    override val selectedSearchEngine: Flow<Int> = settings.map { it.selectedSearchEngine }.distinctUntilChanged()
-    override val homePageUrl: Flow<String?> = settings.map { it.homePageUrl }.distinctUntilChanged()
-    override val downloadManagerLayout: Flow<Int> = settings.map { it.downloadManagerLayout }.distinctUntilChanged()
-    override val bookmarkSort: Flow<String?> = settings.map { it.bookmarkSort }.distinctUntilChanged()
-    override val bookmarkViewMode: Flow<String?> = settings.map { it.bookmarkViewMode }.distinctUntilChanged()
-    override val maxConcurrentDownloads: Flow<Int> = settings.map { it.maxConcurrentDownloads }.distinctUntilChanged()
-    override val downloadFilterIds: Flow<Set<String>> = settings.map { it.downloadFilterIds }.distinctUntilChanged()
-    override val downloadSpeedLimitBytesPerSecond: Flow<Long> = settings.map { it.downloadSpeedLimitBytesPerSecond }.distinctUntilChanged()
-    override val autoRetryDownloads: Flow<Boolean> = settings.map { it.autoRetryDownloads }.distinctUntilChanged()
-    override val visualVideoPresentation: Flow<Boolean> = settings.map { it.visualVideoPresentation }.distinctUntilChanged()
-    override val showDownloadFilterCounts: Flow<Boolean> = settings.map { it.showDownloadFilterCounts }.distinctUntilChanged()
-    override val filterUpdateIntervalHours: Flow<Int> = settings.map { it.filterUpdateIntervalHours }.distinctUntilChanged()
-    override val adBlockEnabled: Flow<Boolean> = settings.map { it.adBlockEnabled }.distinctUntilChanged()
-    override val adBlockTrustCustomRules: Flow<Boolean> = settings.map { it.adBlockTrustCustomRules }.distinctUntilChanged()
+    override val themeMode: Flow<Int> =
+        dataStore.data.map { it[KEY_THEME_MODE] ?: AppThemeMode.SYSTEM }.distinctUntilChanged()
+    override val hasStoredThemeMode: Flow<Boolean> =
+        dataStore.data.map { it.contains(KEY_THEME_MODE) }.distinctUntilChanged()
+    override val dynamicColor: Flow<Boolean> =
+        dataStore.data.map { it[KEY_DYNAMIC_COLOR] ?: true }.distinctUntilChanged()
+    override val pureBlack: Flow<Boolean> =
+        dataStore.data.map { it[KEY_PURE_BLACK] ?: false }.distinctUntilChanged()
+    override val highRefreshRate: Flow<Boolean> =
+        dataStore.data.map { it[KEY_HIGH_REFRESH_RATE] ?: true }.distinctUntilChanged()
+    override val selectedThemeColor: Flow<Int> =
+        dataStore.data.map { it[KEY_SELECTED_THEME_COLOR] ?: DEFAULT_THEME_COLOR_ARGB }.distinctUntilChanged()
+    override val onboardingCompleted: Flow<Boolean> =
+        dataStore.data.map { it[KEY_ONBOARDING_COMPLETED] ?: false }.distinctUntilChanged()
+    override val languageTag: Flow<String?> =
+        dataStore.data.map { it[KEY_LANGUAGE_TAG] }.distinctUntilChanged()
+    override val autoUpdateCheck: Flow<Boolean> =
+        dataStore.data.map { it[KEY_AUTO_UPDATE_CHECK] ?: true }.distinctUntilChanged()
+    override val showUpdateDialogOnLaunch: Flow<Boolean> =
+        dataStore.data.map { it[KEY_SHOW_UPDATE_DIALOG_ON_LAUNCH] ?: true }.distinctUntilChanged()
+    override val videoDownloadButton: Flow<Boolean> =
+        dataStore.data.map { it[KEY_VIDEO_DOWNLOAD_BUTTON] ?: true }.distinctUntilChanged()
+    override val browserNavigationBarPosition: Flow<Int> =
+        dataStore.data.map {
+            BrowserNavigationBarPosition.fromStoredValue(
+                it[KEY_BROWSER_NAVIGATION_BAR_POSITION] ?: BrowserNavigationBarPosition.Bottom.storedValue
+            ).storedValue
+        }.distinctUntilChanged()
+    override val selectedSearchEngine: Flow<Int> =
+        dataStore.data.map {
+            SearchEngine.fromStoredValue(
+                it[KEY_SELECTED_SEARCH_ENGINE] ?: SearchEngine.DEFAULT.storedValue
+            ).storedValue
+        }.distinctUntilChanged()
+    override val homePageUrl: Flow<String?> =
+        dataStore.data.map { it[KEY_HOME_PAGE_URL]?.let(HomePageUrls::normalize) }.distinctUntilChanged()
+    override val downloadManagerLayout: Flow<Int> =
+        dataStore.data.map { it[KEY_DOWNLOAD_MANAGER_LAYOUT] ?: 0 }.distinctUntilChanged()
+    override val bookmarkSort: Flow<String?> =
+        dataStore.data.map { it[KEY_BOOKMARK_SORT] }.distinctUntilChanged()
+    override val bookmarkViewMode: Flow<String?> =
+        dataStore.data.map { it[KEY_BOOKMARK_VIEW_MODE] }.distinctUntilChanged()
+    override val maxConcurrentDownloads: Flow<Int> =
+        dataStore.data.map {
+            DownloadSettingsDefaults.clampConcurrentDownloads(
+                it[KEY_MAX_CONCURRENT_DOWNLOADS] ?: DownloadSettingsDefaults.DEFAULT_CONCURRENT_DOWNLOADS
+            )
+        }.distinctUntilChanged()
+    override val downloadFilterIds: Flow<Set<String>> =
+        dataStore.data.map { prefs ->
+            (prefs[KEY_DOWNLOAD_FILTER_IDS] ?: DownloadSettingsDefaults.DEFAULT_FILTER_IDS)
+                .filterTo(linkedSetOf()) { it in KNOWN_DOWNLOAD_FILTER_IDS }
+        }.distinctUntilChanged()
+    override val downloadSpeedLimitBytesPerSecond: Flow<Long> =
+        dataStore.data.map {
+            DownloadSettingsDefaults.sanitizeSpeedLimit(
+                it[KEY_DOWNLOAD_SPEED_LIMIT] ?: DownloadSettingsDefaults.UNLIMITED_SPEED_BYTES_PER_SECOND
+            )
+        }.distinctUntilChanged()
+    override val autoRetryDownloads: Flow<Boolean> =
+        dataStore.data.map { it[KEY_AUTO_RETRY_DOWNLOADS] ?: true }.distinctUntilChanged()
+    override val visualVideoPresentation: Flow<Boolean> =
+        dataStore.data.map { it[KEY_VISUAL_VIDEO_PRESENTATION] ?: true }.distinctUntilChanged()
+    override val showDownloadFilterCounts: Flow<Boolean> =
+        dataStore.data.map { it[KEY_SHOW_DOWNLOAD_FILTER_COUNTS] ?: true }.distinctUntilChanged()
+    override val filterUpdateIntervalHours: Flow<Int> =
+        dataStore.data.map {
+            FilterUpdateInterval.fromStoredValue(
+                it[KEY_FILTER_UPDATE_INTERVAL_HOURS] ?: FilterUpdateInterval.DEFAULT.hours
+            ).hours
+        }.distinctUntilChanged()
+    override val adBlockEnabled: Flow<Boolean> =
+        dataStore.data.map { it[KEY_ADBLOCK_ENABLED] ?: true }.distinctUntilChanged()
+    override val adBlockTrustCustomRules: Flow<Boolean> =
+        dataStore.data.map { it[KEY_ADBLOCK_TRUST_CUSTOM_RULES] ?: false }.distinctUntilChanged()
 
     override suspend fun setThemeMode(mode: Int) {
         ThemeModeSeed.mirrorThemeMode(context, mode)
@@ -160,8 +229,7 @@ class DataStoreAppPreferences @Inject constructor(
     }
 
     override suspend fun setDownloadFilterIds(ids: Set<String>) {
-        val knownIds = DownloadFilterCategory.entries.mapTo(HashSet()) { it.storedId }
-        dataStore.edit { it[KEY_DOWNLOAD_FILTER_IDS] = ids.filterTo(linkedSetOf()) { id -> id in knownIds } }
+        dataStore.edit { it[KEY_DOWNLOAD_FILTER_IDS] = ids.filterTo(linkedSetOf()) { id -> id in KNOWN_DOWNLOAD_FILTER_IDS } }
     }
 
     override suspend fun setDownloadSpeedLimitBytesPerSecond(value: Long) {
@@ -192,23 +260,7 @@ class DataStoreAppPreferences @Inject constructor(
         dataStore.edit { it[KEY_ADBLOCK_TRUST_CUSTOM_RULES] = trusted }
     }
 
-    private data class ThemeSeedSnapshot(
-        val themeMode: Int,
-        val dynamicColor: Boolean,
-        val pureBlack: Boolean,
-        val selectedThemeColor: Int,
-    ) {
-        fun mirrorTo(context: Context) {
-            ThemeModeSeed.mirrorThemeMode(context, themeMode)
-            ThemeModeSeed.mirrorDynamicColor(context, dynamicColor)
-            ThemeModeSeed.mirrorPureBlack(context, pureBlack)
-            ThemeModeSeed.mirrorSelectedThemeColor(context, selectedThemeColor)
-        }
-    }
-
-    private fun Preferences.toAppSettings(): AppSettings {
-        val knownIds = DownloadFilterCategory.entries.mapTo(HashSet()) { it.storedId }
-        return AppSettings(
+    private fun Preferences.toAppSettings(): AppSettings = AppSettings(
             themeMode = this[KEY_THEME_MODE] ?: AppThemeMode.SYSTEM,
             hasStoredThemeMode = contains(KEY_THEME_MODE),
             dynamicColor = this[KEY_DYNAMIC_COLOR] ?: true,
@@ -238,7 +290,7 @@ class DataStoreAppPreferences @Inject constructor(
                 this[KEY_MAX_CONCURRENT_DOWNLOADS] ?: DownloadSettingsDefaults.DEFAULT_CONCURRENT_DOWNLOADS
             ),
             downloadFilterIds = (this[KEY_DOWNLOAD_FILTER_IDS] ?: DownloadSettingsDefaults.DEFAULT_FILTER_IDS)
-                .filterTo(linkedSetOf()) { it in knownIds },
+                .filterTo(linkedSetOf()) { it in KNOWN_DOWNLOAD_FILTER_IDS },
             downloadSpeedLimitBytesPerSecond = DownloadSettingsDefaults.sanitizeSpeedLimit(
                 this[KEY_DOWNLOAD_SPEED_LIMIT] ?: DownloadSettingsDefaults.UNLIMITED_SPEED_BYTES_PER_SECOND
             ),
@@ -251,9 +303,10 @@ class DataStoreAppPreferences @Inject constructor(
             adBlockEnabled = this[KEY_ADBLOCK_ENABLED] ?: true,
             adBlockTrustCustomRules = this[KEY_ADBLOCK_TRUST_CUSTOM_RULES] ?: false,
         )
-    }
 
     companion object Keys {
+        private val KNOWN_DOWNLOAD_FILTER_IDS: Set<String> =
+            DownloadFilterCategory.entries.mapTo(HashSet()) { it.storedId }
         val KEY_THEME_MODE = intPreferencesKey("theme_mode")
         val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val KEY_PURE_BLACK = booleanPreferencesKey("pure_black")

@@ -368,6 +368,26 @@ class FilterEngineTest {
         assertFalse(e.blocks("https://example.com/page.js"))
     }
 
+    @Test
+    fun `cosmetic negated hosts veto regex and ancestor matches`() {
+        val e = engine(
+            "~safe.example.com,/example\\.com/##.regex-ad",
+            "parent.example>>,~safe.frame.example##.ancestor-ad",
+        )
+        assertTrue(e.cosmeticPayload("https://ads.example.com/", null).contains(".regex-ad"))
+        assertFalse(e.cosmeticPayload("https://safe.example.com/", null).contains(".regex-ad"))
+        assertTrue(e.cosmeticPayload("https://ad.frame.example/", "https://parent.example/").contains(".ancestor-ad"))
+        assertFalse(e.cosmeticPayload("https://safe.frame.example/", "https://parent.example/").contains(".ancestor-ad"))
+    }
+
+    @Test
+    fun `host anchor matching handles userinfo and trailing dot accurately`() {
+        val e = engine("||evil.example^")
+        assertFalse(e.blocks("https://evil.example@good.example/script.js"))
+        assertTrue(e.blocks("https://user@evil.example/script.js"))
+        assertTrue(e.blocks("https://evil.example./script.js"))
+    }
+
     private fun resolve(
         url: String,
         accept: String? = "*/*",

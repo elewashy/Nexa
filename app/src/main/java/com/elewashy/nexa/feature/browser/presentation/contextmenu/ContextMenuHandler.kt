@@ -5,13 +5,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.core.app.ShareCompat
 import com.elewashy.nexa.R
 import com.elewashy.nexa.feature.browser.data.image.DataUrlImage
 import com.elewashy.nexa.feature.browser.presentation.webview.DownloadHandler
 import com.elewashy.nexa.feature.browser.presentation.webview.StartedDownload
-import com.elewashy.nexa.feature.tabs.domain.model.BrowsingMode
+import com.elewashy.nexa.feature.browser.domain.tabs.model.BrowsingMode
 
 /** What the host must do after an action is picked. */
 sealed interface ContextMenuCommand {
@@ -67,18 +68,24 @@ class ContextMenuHandler {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // requestFocusNodeHref answers on the handler it was given; a private looper keeps that
-    // delivery off the UI thread's queue, so a settled probe never waits behind other UI work.
-    // Created on the first long-press, never on the startup path.
+    private var nodeDataThread: HandlerThread? = null
+
+    // Off-UI looper keeps requestFocusNodeHref delivery off the UI thread queue; created lazily.
     private val nodeDataHandler by lazy {
         val thread = HandlerThread("ContextMenuNodeData").apply { start() }
+        nodeDataThread = thread
         Handler(thread.looper) { message ->
             val probeId = message.arg1
-            // Parse off the UI thread; the bundle's strings are copied here, once.
             val link = message.data.toProbedLink()
             mainHandler.post { pending.remove(probeId)?.invoke(link) }
             true
         }
+    }
+
+    fun dispose() {
+        pending.clear()
+        nodeDataThread?.quitSafely()
+        nodeDataThread = null
     }
 
     /** Node-data callbacks waiting for their delivery, keyed by probe id. UI thread only. */
@@ -119,6 +126,7 @@ class ContextMenuHandler {
         target: BrowserContextMenuTarget,
         mode: BrowsingMode,
         webView: WebView,
+        cookieManager: CookieManager? = null,
         onDownloadStarted: ((StartedDownload) -> Unit)? = null,
         launchDownload: (download: () -> Unit) -> Unit = { it() },
     ): ContextMenuCommand {
@@ -132,7 +140,7 @@ class ContextMenuHandler {
                     url = url,
                     mimeType = mimeType,
                     userAgent = webView.settings.userAgentString,
-                    currentPageUrl = webView.url,
+                    cookieManager = cookieManager ?: CookieManager.getInstance(),
                     onDownloadStarted = onDownloadStarted,
                 )
             }
@@ -158,9 +166,14 @@ class ContextMenuHandler {
                 }
             }
 
-            // An image's file type is unknown until the response headers arrive, which the
-            // download engine resolves itself; only inline images carry a known format.
-            ContextMenuAction.SAVE_IMAGE -> download(image?.url, mimeType = null)
+            ContextMenuAction.SAVE_IMAGE -> {
+                val url = image?.url
+                if (url != null && DataUrlImage.isBase64Image(url)) {
+                    ContextMenuCommand.SaveInlineImage(url)
+                } else {
+                    download(url, mimeType = null)
+                }
+            }
 
             ContextMenuAction.SHARE -> share(link = link, image = image, context = context)
         }

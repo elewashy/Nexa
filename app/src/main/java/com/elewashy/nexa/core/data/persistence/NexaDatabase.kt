@@ -24,9 +24,9 @@ import com.elewashy.nexa.feature.downloads.data.persistence.DownloadSegmentEntit
 import com.elewashy.nexa.feature.downloads.data.persistence.DownloadsDao
 import com.elewashy.nexa.feature.history.data.persistence.HistoryDao
 import com.elewashy.nexa.feature.history.data.persistence.HistoryEntity
-import com.elewashy.nexa.feature.tabs.data.persistence.TabEntity
-import com.elewashy.nexa.feature.tabs.data.persistence.TabSessionStateEntity
-import com.elewashy.nexa.feature.tabs.data.persistence.TabsDao
+import com.elewashy.nexa.feature.browser.data.tabs.persistence.TabEntity
+import com.elewashy.nexa.feature.browser.data.tabs.persistence.TabSessionStateEntity
+import com.elewashy.nexa.feature.browser.data.tabs.persistence.TabsDao
 
 /**
  * Single application database for all structured, growing, queryable data.

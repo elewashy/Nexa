@@ -3,7 +3,7 @@ package com.elewashy.nexa.feature.update.presentation
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.elewashy.nexa.core.storage.AppPreferences
-import com.elewashy.nexa.feature.update.domain.ManagerUpdateRepository
+import com.elewashy.nexa.feature.update.domain.AppUpdateRepository
 import com.elewashy.nexa.feature.update.domain.usecase.CheckForUpdateOnLaunchUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
@@ -21,7 +21,7 @@ import javax.inject.Inject
  */
 @HiltViewModel
 class UpdateCheckViewModel @Inject constructor(
-    managerUpdateRepository: ManagerUpdateRepository,
+    appUpdateRepository: AppUpdateRepository,
     private val appPreferences: AppPreferences,
     checkForUpdateOnLaunch: CheckForUpdateOnLaunchUseCase,
 ) : ViewModel() {
@@ -36,12 +36,10 @@ class UpdateCheckViewModel @Inject constructor(
 
     private val _dialogDismissed = MutableStateFlow(false)
 
-    val hasUpdate: StateFlow<Boolean> = managerUpdateRepository.hasUpdate
-
-    val version: StateFlow<String?> = managerUpdateRepository.version
+    val version: StateFlow<String?> = appUpdateRepository.version
 
     val showUpdateDialog: StateFlow<Boolean> = combine(
-        managerUpdateRepository.hasUpdate,
+        appUpdateRepository.hasUpdate,
         appPreferences.showUpdateDialogOnLaunch,
         appPreferences.autoUpdateCheck,
         _dialogDismissed,

@@ -368,16 +368,6 @@ class BookmarksViewModel @Inject constructor(
         }
     }
 
-    /** Compatibility for the current title-only dialog; full bookmark editors use the overload. */
-    fun confirmEdit(newTitle: String) {
-        val item = _editingItem.value
-        if (item != null) {
-            confirmEdit(newTitle, item.url, item.folderId)
-        } else {
-            confirmFolderRename(newTitle)
-        }
-    }
-
     fun requestMove(item: BookmarkItem) {
         _movingItem.value = item
     }

@@ -29,13 +29,13 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.elewashy.nexa.R
 import com.elewashy.nexa.feature.adblock.domain.model.SiteAdBlockSettings
-import com.elewashy.nexa.feature.adblock.presentation.components.AdBlockEmptyState
 import com.elewashy.nexa.feature.adblock.presentation.components.AdBlockPageScaffold
 import com.elewashy.nexa.feature.adblock.presentation.components.AddSiteDialog
 import com.elewashy.nexa.feature.adblock.presentation.components.HostText
 import com.elewashy.nexa.feature.adblock.presentation.components.SectionFooter
 import com.elewashy.nexa.feature.adblock.presentation.components.SiteSettingsDialog
 import com.elewashy.nexa.feature.adblock.presentation.components.adBlockListWidth
+import com.elewashy.nexa.ui.components.common.AppEmptyState
 import com.elewashy.nexa.ui.icons.Add
 import com.elewashy.nexa.ui.icons.Check
 import com.elewashy.nexa.ui.icons.Close
@@ -61,9 +61,12 @@ fun SitesScreen(
 
     LaunchedEffect(message) {
         val current = message ?: return@LaunchedEffect
-        viewModel.onMessageShown()
-        when (current) {
-            is SitesMessage.Reset -> snackbarHostState.showSnackbar(resources.getString(R.string.adblock_site_reset_done, current.host))
+        try {
+            when (current) {
+                is SitesMessage.Reset -> snackbarHostState.showSnackbar(resources.getString(R.string.adblock_site_reset_done, current.host))
+            }
+        } finally {
+            viewModel.onMessageShown()
         }
     }
 
@@ -93,7 +96,7 @@ fun SitesScreen(
                 }
                 if (list.isEmpty()) {
                     item(key = "empty") {
-                        AdBlockEmptyState(
+                        AppEmptyState(
                             icon = WebAssetOff,
                             title = stringResource(R.string.adblock_sites_empty_title),
                             description = stringResource(R.string.adblock_sites_empty_description),

@@ -1,25 +1,16 @@
 package com.elewashy.nexa.feature.downloads.presentation.screen
 
 import app.cash.turbine.test
+import com.elewashy.nexa.core.storage.FakeAppPreferences
 import com.elewashy.nexa.feature.downloads.data.DownloadRepository
 import com.elewashy.nexa.feature.downloads.data.RenameDownloadResult
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadRequest
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadStatus
-import com.elewashy.nexa.feature.downloads.domain.usecase.CancelDownloadUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.DismissNotificationsWarningUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.ObserveDownloadsUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.ObserveNotificationsWarningUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.PauseDownloadUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.ResumeDownloadUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.RetryDownloadUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.RenameDownloadUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -98,13 +89,8 @@ class DownloadsViewModelDeleteConfirmationTest {
         }
 
         override suspend fun refreshFileAvailability() = Unit
-        override suspend fun retry(id: Long) = Unit
         override suspend fun renameCompleted(id: Long, requestedName: String) =
             RenameDownloadResult.NotFound
-
-        override fun observe(id: Long): Flow<DownloadItem?> = flow {
-            emit(_downloads.value.firstOrNull { it.id == id })
-        }
     }
 
     private fun item(id: Long, fileName: String = "file_$id.mp4") = DownloadItem(
@@ -117,17 +103,11 @@ class DownloadsViewModelDeleteConfirmationTest {
 
     private fun viewModel(
         repository: FakeDownloadRepository,
-        appScope: CoroutineScope
+        appScope: CoroutineScope,
     ) = DownloadsViewModel(
-        observeDownloads = ObserveDownloadsUseCase(repository),
-        observeNotificationsWarning = ObserveNotificationsWarningUseCase(repository),
-        dismissNotificationsWarningUseCase = DismissNotificationsWarningUseCase(repository),
-        pauseDownload = PauseDownloadUseCase(repository),
-        resumeDownload = ResumeDownloadUseCase(repository),
-        cancelDownload = CancelDownloadUseCase(repository),
-        retryDownload = RetryDownloadUseCase(repository),
-        renameDownload = RenameDownloadUseCase(repository),
-        applicationScope = appScope
+        repository = repository,
+        appPreferences = FakeAppPreferences(),
+        applicationScope = appScope,
     )
 
     // ── Single item ────────────────────────────────────────────────────

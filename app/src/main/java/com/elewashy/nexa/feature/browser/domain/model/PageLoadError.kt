@@ -76,11 +76,6 @@ enum class PageLoadErrorType {
 
     /** Any other failure. */
     Generic,
-    ;
-
-    /** Failures where the safe action is to leave the site rather than retry. */
-    val isSecurityRisk: Boolean
-        get() = this == InsecureConnection || this == UnsafeSite
 }
 
 /** Why a server certificate was rejected, in the categories Chrome explains to users. */

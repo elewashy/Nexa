@@ -26,25 +26,12 @@ object DownloadHandler {
     /** Source tag for normal browser downloads. */
     const val SOURCE_BROWSER = "BROWSER"
 
-    /**
-     * Starts a download via [DownloadService].
-     *
-     * @param context          Application / Activity context (non-null)
-     * @param url              Raw download URL
-     * @param mimeType         MIME type reported by the server (nullable)
-     * @param contentDisposition Content-Disposition header value (nullable)
-     * @param userAgent        WebView user-agent string
-     * @param currentPageUrl   URL of the page the WebView is currently showing
-     * @param source           Source tag for the download.
-     * @param onDownloadStarted Optional UI callback for Compose callers.
-     */
     fun startDownload(
         context: Context,
         url: String,
         mimeType: String?,
         contentDisposition: String? = null,
         userAgent: String,
-        currentPageUrl: String?,
         cookieManager: CookieManager = CookieManager.getInstance(),
         source: String = SOURCE_BROWSER,
         onDownloadStarted: ((StartedDownload) -> Unit)? = null,
@@ -89,7 +76,7 @@ object DownloadHandler {
                 origin = origin,
                 cookies = cookies,
                 source = source,
-                metadata = metadata.copy(contentDisposition = contentDisposition),
+                metadata = metadata,
             )
             context.startForegroundService(intent)
 

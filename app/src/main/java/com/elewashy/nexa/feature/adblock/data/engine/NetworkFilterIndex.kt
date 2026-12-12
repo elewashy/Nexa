@@ -5,13 +5,17 @@ package com.elewashy.nexa.feature.adblock.data.engine
  * request-host suffix hashes, page-host suffix (and entity) hashes, and the
  * URL's token hashes.
  */
-internal class RequestKeys(request: FilterRequest) {
+internal class RequestKeys(
+    request: FilterRequest,
+    precomputedPageSuffixes: LongArray? = null,
+) {
     val hostSuffixes: LongArray = suffixHashes(request.host, null)
-    val pageSuffixes: LongArray = suffixHashes(request.pageContext.host, request.pageContext)
+    val pageSuffixes: LongArray = precomputedPageSuffixes
+        ?: suffixHashes(request.pageContext.host, request.pageContext)
     val tokens: LongArray = tokenize(request.url)
 
-    private companion object {
-        const val MAX_TOKENS = 64
+    internal companion object {
+        private const val MAX_TOKENS = 64
 
         fun suffixHashes(host: String, ctx: HostContext?): LongArray {
             if (host.isEmpty()) return LongArray(0)
@@ -81,9 +85,26 @@ internal class NetworkFilterIndex internal constructor(
     /** Invokes [action] for every matching filter (used for page options and redirects). */
     fun forEachMatch(request: FilterRequest, keys: RequestKeys, action: (NetworkFilter) -> Unit) {
         if (size == 0) return
-        val seen = HashSet<NetworkFilter>()
+        var first: NetworkFilter? = null
+        var seen: HashSet<NetworkFilter>? = null
         val visit: (NetworkFilter) -> Unit = { f ->
-            if (f.matches(request) && seen.add(f)) action(f)
+            if (f.matches(request)) {
+                val firstSeen = first
+                when {
+                    firstSeen == null -> {
+                        first = f
+                        action(f)
+                    }
+                    firstSeen === f -> Unit
+                    else -> {
+                        val set = seen ?: HashSet<NetworkFilter>(4).also {
+                            it.add(firstSeen)
+                            seen = it
+                        }
+                        if (set.add(f)) action(f)
+                    }
+                }
+            }
         }
         for (h in keys.hostSuffixes) byHost[h]?.forEach(visit)
         for (t in keys.tokens) byToken[t]?.forEach(visit)

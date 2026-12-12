@@ -3,74 +3,66 @@ package com.elewashy.nexa.feature.downloads.presentation.screen
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.elewashy.nexa.core.common.ApplicationScope
-import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
-import com.elewashy.nexa.feature.downloads.domain.model.DownloadStatus
-import com.elewashy.nexa.feature.downloads.domain.usecase.CancelDownloadUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.DismissNotificationsWarningUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.ObserveDownloadsUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.ObserveNotificationsWarningUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.PauseDownloadUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.ResumeDownloadUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.RetryDownloadUseCase
-import com.elewashy.nexa.feature.downloads.domain.usecase.RenameDownloadUseCase
+import com.elewashy.nexa.core.storage.AppPreferences
+import com.elewashy.nexa.feature.downloads.data.DownloadRepository
 import com.elewashy.nexa.feature.downloads.data.RenameDownloadResult
+import com.elewashy.nexa.feature.downloads.domain.model.DownloadFilterCategory
+import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
+import com.elewashy.nexa.feature.downloads.domain.model.DownloadManagerLayout
+import com.elewashy.nexa.feature.downloads.domain.model.DownloadSettingsDefaults
+import com.elewashy.nexa.feature.downloads.domain.model.DownloadStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-/**
- * ViewModel for the Downloads screen.
- *
- * Owns the screen's entire UI state — dialog visibility, multi-select set,
- * and the live downloads list mirrored from the repository. The Activity is a
- * thin host that:
- *  - Renders `uiState` with `collectAsStateWithLifecycle`.
- *  - Forwards click callbacks to methods on this VM.
- *  - Handles only Android-native concerns (FileProvider, APK install, toasts)
- *    that cannot move into the VM.
- *
- * All download-engine commands go through use cases backed by the
- * `DownloadRepository` (the SSOT introduced in sub-phase 3.3).
- *
- * Deleting also removes the file from the device, so every delete entry point
- * (card menu, multi-select header) first raises [DownloadsUiState.deleteConfirmation];
- * only [confirmDelete] commits through the repository.
- */
+/** Presentation preferences shaping how the Download Manager renders its list. */
+data class DownloadManagerPresentation(
+    val layout: DownloadManagerLayout = DownloadManagerLayout.MediaGallery,
+    val enabledFilters: Set<DownloadFilterCategory> =
+        DownloadFilterCategory.fromStoredIds(DownloadSettingsDefaults.DEFAULT_FILTER_IDS),
+    val visualVideoPresentation: Boolean = true,
+    val showFilterCounts: Boolean = true,
+)
+
 @HiltViewModel
 class DownloadsViewModel @Inject constructor(
-    private val observeDownloads: ObserveDownloadsUseCase,
-    observeNotificationsWarning: ObserveNotificationsWarningUseCase,
-    private val dismissNotificationsWarningUseCase: DismissNotificationsWarningUseCase,
-    private val pauseDownload: PauseDownloadUseCase,
-    private val resumeDownload: ResumeDownloadUseCase,
-    private val cancelDownload: CancelDownloadUseCase,
-    private val retryDownload: RetryDownloadUseCase,
-    private val renameDownload: RenameDownloadUseCase,
-    @param:ApplicationScope private val applicationScope: CoroutineScope
+    private val repository: DownloadRepository,
+    appPreferences: AppPreferences,
+    @param:ApplicationScope private val applicationScope: CoroutineScope,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(DownloadsUiState())
     val uiState: StateFlow<DownloadsUiState> = _uiState.asStateFlow()
 
+    val presentation: StateFlow<DownloadManagerPresentation?> = appPreferences.settings
+        .map { settings ->
+            DownloadManagerPresentation(
+                layout = DownloadManagerLayout.fromStoredValue(settings.downloadManagerLayout),
+                enabledFilters = DownloadFilterCategory.fromStoredIds(settings.downloadFilterIds),
+                visualVideoPresentation = settings.visualVideoPresentation,
+                showFilterCounts = settings.showDownloadFilterCounts,
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     init {
-        // Mirror the repository's sorted snapshot into the UI state. Selection
-        // and dialog flags are preserved across emissions.
         viewModelScope.launch {
-            observeDownloads().collect { snapshot ->
+            repository.downloads.collect { snapshot ->
                 _uiState.update { state ->
                     val validIds = snapshot.mapTo(HashSet()) { it.id }
                     val prunedSelection = state.selectedItems.filterTo(HashSet()) { it in validIds }
                     state.copy(
                         downloads = snapshot,
                         selectedItems = prunedSelection,
-                        // Auto-exit multi-select if the selection was emptied by a remote removal
                         isMultiSelectMode = state.isMultiSelectMode && prunedSelection.isNotEmpty(),
-                        // Drop any dialog pointing at an item that no longer exists
                         cancelDialogItem = state.cancelDialogItem?.takeIf { it.id in validIds },
                         renameDialogItem = state.renameDialogItem?.takeIf { it.id in validIds },
                         deleteConfirmation = state.deleteConfirmation?.let { confirmation ->
@@ -82,21 +74,16 @@ class DownloadsViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            observeNotificationsWarning().collect { warning ->
+            repository.notificationsWarning.collect { warning ->
                 _uiState.update { it.copy(notificationsWarning = warning) }
             }
         }
     }
 
-    suspend fun refreshFileAvailability() = observeDownloads.refreshFileAvailability()
+    suspend fun refreshFileAvailability() = repository.refreshFileAvailability()
 
-    fun dismissNotificationsWarning() {
-        dismissNotificationsWarningUseCase()
-    }
+    fun dismissNotificationsWarning() = repository.dismissNotificationsWarning()
 
-    // ── Item click / long-click ──────────────────────────────────────
-
-    /** Returns true if the Activity should handle the click (e.g. open the file). */
     fun onItemClick(item: DownloadItem): ItemClickAction {
         val state = _uiState.value
         return when {
@@ -110,22 +97,22 @@ class DownloadsViewModel @Inject constructor(
     }
 
     fun onItemLongClick(item: DownloadItem) {
-        val state = _uiState.value
-        if (!state.isMultiSelectMode) {
+        if (!_uiState.value.isMultiSelectMode) {
             _uiState.update { it.copy(isMultiSelectMode = true) }
             toggleSelection(item.id)
         }
     }
 
-    // ── Multi-select helpers ─────────────────────────────────────────
-
     fun toggleSelection(itemId: Long) {
         _uiState.update { state ->
-            val newSelection = if (itemId in state.selectedItems) state.selectedItems - itemId
-                               else state.selectedItems + itemId
+            val newSelection = if (itemId in state.selectedItems) {
+                state.selectedItems - itemId
+            } else {
+                state.selectedItems + itemId
+            }
             state.copy(
                 selectedItems = newSelection,
-                isMultiSelectMode = newSelection.isNotEmpty()
+                isMultiSelectMode = newSelection.isNotEmpty(),
             )
         }
     }
@@ -134,31 +121,11 @@ class DownloadsViewModel @Inject constructor(
         _uiState.update { it.copy(selectedItems = emptySet(), isMultiSelectMode = false) }
     }
 
-    fun onSelectAll() {
-        _uiState.update { state ->
-            val allIds = state.downloads.mapTo(HashSet()) { it.id }
-            val newSelection = if (state.selectedItems.size == allIds.size) emptySet() else allIds
-            state.copy(
-                selectedItems = newSelection,
-                isMultiSelectMode = newSelection.isNotEmpty()
-            )
-        }
-    }
-
-    // ── Engine commands ──────────────────────────────────────────────
-
-    fun pause(item: DownloadItem) { viewModelScope.launch { pauseDownload(item.id) } }
-    fun resume(item: DownloadItem) { viewModelScope.launch { resumeDownload(item.id) } }
-    fun retry(item: DownloadItem) { viewModelScope.launch { retryDownload(item.id) } }
-
-    /** Used by the cancel confirmation-dialog positive button. */
     fun confirmCancel() {
         val target = _uiState.value.cancelDialogItem ?: return
-        viewModelScope.launch { cancelDownload(target.id) }
+        viewModelScope.launch { repository.cancel(target.id) }
         dismissCancelDialog()
     }
-
-    // ── Dialog state ─────────────────────────────────────────────────
 
     fun showCancelDialog(item: DownloadItem) {
         _uiState.update { it.copy(cancelDialogItem = item) }
@@ -181,17 +148,11 @@ class DownloadsViewModel @Inject constructor(
     fun confirmRename(name: String, onResult: (RenameDownloadResult) -> Unit) {
         val target = _uiState.value.renameDialogItem ?: return
         dismissRenameDialog()
-        viewModelScope.launch { onResult(renameDownload(target.id, name)) }
+        viewModelScope.launch { onResult(repository.renameCompleted(target.id, name)) }
     }
 
-    // ── Delete (confirm, then commit) ─────────────────────────────────
+    fun requestDelete(item: DownloadItem) = requestDelete(listOf(item))
 
-    /** Card-level delete: asks for confirmation before the file leaves the device. */
-    fun requestDelete(item: DownloadItem) {
-        requestDelete(listOf(item))
-    }
-
-    /** Multi-select delete: one confirmation covering every selected item. */
     fun requestSelectedDelete() {
         val state = _uiState.value
         requestDelete(state.downloads.filter { it.id in state.selectedItems })
@@ -206,10 +167,7 @@ class DownloadsViewModel @Inject constructor(
         _uiState.update { it.copy(deleteConfirmation = null) }
     }
 
-    /**
-     * Commits the confirmed deletion. Runs on the application scope so leaving the screen
-     * mid-commit cannot leave some confirmed files deleted and others not.
-     */
+    /** Runs on [applicationScope] so leaving the screen mid-commit cannot partially delete files. */
     fun confirmDelete() {
         val confirmation = _uiState.value.deleteConfirmation ?: return
         val deletedIds = confirmation.items.mapTo(HashSet()) { it.id }
@@ -222,14 +180,10 @@ class DownloadsViewModel @Inject constructor(
             )
         }
         applicationScope.launch {
-            confirmation.items.forEach { item -> cancelDownload(item.id) }
+            confirmation.items.forEach { item -> repository.cancel(item.id) }
         }
     }
 
-    /**
-     * Result of [onItemClick] — the Activity handles file-open itself because
-     * it needs `FileProvider`, APK install permission prompts, and toasts.
-     */
     sealed class ItemClickAction {
         data object Handled : ItemClickAction()
         data class OpenFile(val item: DownloadItem) : ItemClickAction()
