@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
-## [1.5.0] - 2026-12-08
+## [1.5.0] - 2026-12-12
 
 ### Added
 
@@ -22,6 +22,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - **Browser:** The search bar no longer blends into the toolbar around it in light, dark, dynamic, or private colors: on phones it sits on its own tonal surface with a hairline border, and on wider windows it is a rounded field one tonal step above the toolbar.
 - **Browser:** The navigation rail on medium and expanded windows is gone; those windows use the tab strip instead, and the status bar above the chrome is painted in the same color as the chrome.
 - **Browser:** All browser chrome surfaces now share one set of primitives (palette, dimensions, action buttons, overflow menu, address field) instead of duplicating them per layout.
+- **Performance & Architecture:** Faster cold startup (lazy HTTP clients, background asset warming, and deferred disk/IPC setup), lower memory usage across WebViews, favicons, downloads, and ad blocking, and smoother scrolling and gestures across the browser, filter lists, downloads, and history screens.
+
+### Fixed
+
+- **Bookmarks:** Moving a folder into another folder now works reliably while still preventing folder cycles.
+- **Ad blocking:** Undo and status snackbars across all ad-blocker screens now stay visible and work properly; negated host exclusions (`~host`) now take precedence when combined with ancestor or regex rules, and host matching handles userinfo and trailing dots accurately.
+- **Browser:** Fixed dropped keystrokes while typing quickly in the omnibox, history title overwrites on reload/SPA navigation, stale bookmark icon state when switching between tabs on the same URL, private-tab context-menu downloads using normal-profile cookies, inline image saving, and premature tab/thumbnail eviction when switching apps.
+- **History:** Deleting or undoing an entry no longer resets the list scroll position to the top.
+- **Media & Updates:** Fixed media quality selection locking after permission denial or jumping off the Images tab while file sizes load, improved download/update resume and checksum validation, and prevented update cancellation races.
 
 ## [1.4.3] - 2026-11-29
 
@@ -289,8 +298,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 - Initial release with browsing, ad blocking, safer link handling, large-file downloads, filter updates, and GitHub release updates.
 
-[Unreleased]: https://github.com/elewashy/Nexa/compare/v1.5.0-beta.1...HEAD
-[1.5.0]: https://github.com/elewashy/Nexa/compare/v1.4.3...v1.5.0-beta.1
+[Unreleased]: https://github.com/elewashy/Nexa/compare/v1.5.0-beta.2...HEAD
+[1.5.0]: https://github.com/elewashy/Nexa/compare/v1.4.3...v1.5.0-beta.2
 [1.4.3]: https://github.com/elewashy/Nexa/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/elewashy/Nexa/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/elewashy/Nexa/compare/v1.4.0...v1.4.1
