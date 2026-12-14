@@ -81,19 +81,29 @@ abstract class BuildRustAndroidJniLibsTask : DefaultTask() {
     @get:Input
     abstract val disabled: Property<Boolean>
 
+    @get:Input
+    abstract val stripForRelease: Property<Boolean>
+
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val symbolsDir: DirectoryProperty
 
     @TaskAction
     fun build() {
         val out = outputDir.get().asFile
+        val symOut = symbolsDir.get().asFile
         if (disabled.get()) {
             out.deleteRecursively()
+            symOut.deleteRecursively()
             out.mkdirs()
+            symOut.mkdirs()
             logger.lifecycle("Native Rust build skipped (-PdisableNativeBuild=true)")
             return
         }
         out.mkdirs()
+        symOut.mkdirs()
         val ndk = ndkHome.orNull
             ?: error("Android NDK not found. Install NDK r27+ or set ANDROID_NDK_HOME, or pass -PdisableNativeBuild=true.")
         val cargoBin = resolveCargoExecutable()
@@ -115,6 +125,30 @@ abstract class BuildRustAndroidJniLibsTask : DefaultTask() {
                 environment("PATH", "$cargoDir${File.pathSeparator}$currentPath")
             }
         }
+
+        // Archive unstripped .so copies for crash symbolication, then strip release binaries
+        // (APKs store page-aligned native libs uncompressed, so stripping .symtab/.strtab saves ~1.5 MB).
+        val stripTool = resolveLlvmStrip(ndk)
+        for (abi in abis.get()) {
+            val so = File(out, "$abi/libnexa_native.so")
+            if (!so.isFile) continue
+            val symTarget = File(symOut, "$abi/libnexa_native.so")
+            symTarget.parentFile?.mkdirs()
+            so.copyTo(symTarget, overwrite = true)
+            if (stripForRelease.get() && stripTool != null) {
+                execOperations.exec {
+                    commandLine(stripTool.absolutePath, "--strip-unneeded", so.absolutePath)
+                }
+            }
+        }
+    }
+
+    private fun resolveLlvmStrip(ndk: String): File? {
+        val prebuiltDir = File(ndk, "toolchains/llvm/prebuilt")
+        return prebuiltDir.listFiles()
+            ?.filter(File::isDirectory)
+            ?.map { File(it, "bin/llvm-strip") }
+            ?.firstOrNull(File::canExecute)
     }
 
     private fun resolveCargoExecutable(): String {
@@ -231,7 +265,9 @@ androidComponents {
             minSdkVersion.set(26)
             ndkHome.set(resolveNdkDir())
             disabled.set(disableNativeBuild)
+            stripForRelease.set(variant.buildType == "release")
             outputDir.set(layout.buildDirectory.dir("generated/jniLibs/${variant.name}"))
+            symbolsDir.set(layout.buildDirectory.dir("outputs/native-symbols/${variant.name}"))
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(
             cargoTask,
