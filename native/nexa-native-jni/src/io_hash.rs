@@ -33,6 +33,7 @@ static NEXT_HASHER_HANDLE: AtomicI64 = AtomicI64::new(1);
 static HASHERS: LazyLock<RwLock<HashMap<i64, Arc<Mutex<blake3::Hasher>>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
+#[cfg(feature = "diagnostics")]
 pub fn active_hasher_count() -> i64 {
     HASHERS.read().map(|m| m.len() as i64).unwrap_or(-1)
 }

@@ -884,7 +884,8 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeNorm
     })
 }
 
-/// Resolves the registrable domain (eTLD+1) using the embedded Mozilla PSL table.
+/// Resolves the registrable domain (eTLD+1) using the embedded Mozilla PSL table (diagnostics/tests only).
+#[cfg(feature = "diagnostics")]
 #[no_mangle]
 pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeRegistrableDomain(
     mut env: JNIEnv<'_>,
@@ -903,7 +904,8 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeRegi
     })
 }
 
-/// Diagnostic handle table sizes `[standalone_engines, cancel_tokens, blake3_hashers]` for leak verification.
+/// Diagnostic handle table sizes `[standalone_engines, cancel_tokens, blake3_hashers]` (diagnostics/tests only).
+#[cfg(feature = "diagnostics")]
 #[no_mangle]
 pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeDebugHandleCounts(
     env: JNIEnv<'_>,

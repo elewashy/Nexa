@@ -9,6 +9,12 @@ rust-version.workspace = true
 name = "nexa_native"
 crate-type = ["cdylib"]
 
+[features]
+default = []
+# Enables test/debug-only JNI exports (nativeDebugHandleCounts, nativeRegistrableDomain).
+# Enabled in debug/host test builds and excluded from production release APKs.
+diagnostics = []
+
 [dependencies]
 arc-swap = "1.7"
 jni = "0.21"

@@ -165,10 +165,22 @@ object NexaNative {
         keepHasherFlags: IntArray,
     ): LongArray? = nativeVerifyBlake3Segments(path, starts, lengths, expectedHexes, keepHasherFlags)
 
-    fun registrableDomain(host: String): String? = nativeRegistrableDomain(host)
+    /** Debug/test-only PSL helper; returns null when built without the `diagnostics` Rust feature. */
+    fun registrableDomain(host: String): String? = try {
+        nativeRegistrableDomain(host)
+    } catch (_: UnsatisfiedLinkError) {
+        null
+    }
 
-    /** Returns `[standaloneEngines, cancelTokens, blake3Hashers]` currently held in native tables. */
-    fun debugHandleCounts(): LongArray = nativeDebugHandleCounts() ?: longArrayOf(-1, -1, -1)
+    /**
+     * Debug/test-only handle counts `[standaloneEngines, cancelTokens, blake3Hashers]`.
+     * Returns `[-1, -1, -1]` on release builds where the `diagnostics` feature is excluded.
+     */
+    fun debugHandleCounts(): LongArray = try {
+        nativeDebugHandleCounts() ?: longArrayOf(-1, -1, -1)
+    } catch (_: UnsatisfiedLinkError) {
+        longArrayOf(-1, -1, -1)
+    }
 
     private fun tryLoad(): Boolean {
         val hostDir = System.getProperty(HOST_DIR_PROPERTY)?.takeIf(String::isNotBlank)

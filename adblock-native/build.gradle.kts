@@ -84,6 +84,9 @@ abstract class BuildRustAndroidJniLibsTask : DefaultTask() {
     @get:Input
     abstract val stripForRelease: Property<Boolean>
 
+    @get:Input
+    abstract val enableDiagnostics: Property<Boolean>
+
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
@@ -113,6 +116,9 @@ abstract class BuildRustAndroidJniLibsTask : DefaultTask() {
             args.add(abi)
         }
         args.addAll(listOf("build", "--release", "--manifest-path", manifestPath.get(), "-p", "nexa-native-jni"))
+        if (enableDiagnostics.get()) {
+            args.addAll(listOf("--features", "diagnostics"))
+        }
 
         val workspaceDir = File(manifestPath.get()).parentFile
         val cargoDir = File(cargoBin).parentFile?.absolutePath
@@ -196,6 +202,7 @@ abstract class BuildRustHostJniTask : DefaultTask() {
                 cargoBin, "build", "--release",
                 "--manifest-path", manifestPath.get(),
                 "-p", "nexa-native-jni",
+                "--features", "diagnostics",
             )
             if (cargoDir != null) {
                 val currentPath = System.getenv("PATH").orEmpty()
@@ -266,6 +273,7 @@ androidComponents {
             ndkHome.set(resolveNdkDir())
             disabled.set(disableNativeBuild)
             stripForRelease.set(variant.buildType == "release")
+            enableDiagnostics.set(variant.buildType != "release")
             outputDir.set(layout.buildDirectory.dir("generated/jniLibs/${variant.name}"))
             symbolsDir.set(layout.buildDirectory.dir("outputs/native-symbols/${variant.name}"))
         }
