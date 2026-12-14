@@ -222,16 +222,21 @@ class ProductionStressInstrumentedTest {
         val fdsBefore = countOpenFds()
         val nativeAllocBefore = Debug.getNativeHeapAllocatedSize() / 1024
 
-        // Activate initial engine
+        // Activate initial engine (also exercises 1,200 custom rules across JNI to verify no local-ref overflow)
+        val largeCustomRules = List(1_200) { idx -> "||custom-init-$idx.tracker.example^" }
         val init = NativeFilterEngine.compileFiles(
             lists = listOf(NativeFilterEngine.ListFileInput(listFile.absolutePath, true, "stress")),
-            customRules = emptyList(),
+            customRules = largeCustomRules,
             trustCustomRules = false,
-            customSourceKey = null,
+            customSourceKey = "custom",
             snapshotFile = snapFile,
             snapshotKey = "stress-0",
         ) as NativeFilterEngine.CompileOutcome.Success
         val sharedProxy = init.engine.activateAsSharedProxy()
+        assertEquals(
+            com.elewashy.nexa.feature.adblock.data.engine.MatchResult.Decision.BLOCK,
+            sharedProxy.matchRequest("https://custom-init-1199.tracker.example/ad.js", RequestType.SCRIPT, sharedProxy.pageContext("https://news1.example/")).decision,
+        )
 
         val running = AtomicBoolean(true)
         val ops = AtomicLong(0L)
@@ -353,7 +358,8 @@ class ProductionStressInstrumentedTest {
     fun s04_longDurationDownloadPauseResumeCancelRestartAndLeakStress() {
         runBlocking {
             val dir = File(workDir, "dl_stress").apply { deleteRecursively(); mkdirs() }
-            val fdsBefore = countOpenFds()
+            val fdsBeforeMap = snapshotFds()
+            val fdsBefore = fdsBeforeMap.size
             val payloadSize = 8 * 1024 * 1024 // 8 MiB per download
             val payload = ByteArray(payloadSize) { i -> ((i * 29) xor (i ushr 6) xor (i ushr 14)).toByte() }
             val expectedSha = sha256(payload)
@@ -363,6 +369,7 @@ class ProductionStressInstrumentedTest {
                     .connectTimeout(10, TimeUnit.SECONDS)
                     .readTimeout(15, TimeUnit.SECONDS)
                     .build()
+                try {
 
                 // 1. 4 repeated pause -> simulated process restart -> resume cycles
                 for (round in 1..4) {
@@ -502,17 +509,24 @@ class ProductionStressInstrumentedTest {
                     assertEquals(DownloadTask.ERROR_UNSAFE_RESUME, badItem.errorMessage)
                     part.delete()
                 }
+                } finally {
+                    client.connectionPool.evictAll()
+                    client.dispatcher.executorService.shutdown()
+                    client.dispatcher.executorService.awaitTermination(2, TimeUnit.SECONDS)
+                }
             }
 
             if (NexaNative.isAvailable) {
                 val handles = NexaNative.debugHandleCounts()
                 assertArrayEquals("Zero leaked native handles after download stress", longArrayOf(0L, 0L, 0L), handles)
             }
-            val fdsAfter = countOpenFds()
-            assertTrue("No FD leak in download stress (before=$fdsBefore, after=$fdsAfter)", fdsAfter <= fdsBefore + 8)
+            val fdsAfterMap = snapshotFds()
+            val fdsAfter = fdsAfterMap.size
+            val addedFds = fdsAfterMap.filterKeys { it !in fdsBeforeMap }
+            assertTrue("No FD leak in download stress (before=$fdsBefore, after=$fdsAfter, added=$addedFds)", fdsAfter <= fdsBefore + 8)
             logStatus(
                 "DOWNLOAD_STRESS_PASS [${Build.MODEL}]: 4 pause/restart + 2 concurrent + 2 cancel + legacy SHA + corruption | " +
-                    "handles=${if (NexaNative.isAvailable) NexaNative.debugHandleCounts().contentToString() else "kotlin"} | fds=$fdsBefore->$fdsAfter",
+                    "handles=${if (NexaNative.isAvailable) NexaNative.debugHandleCounts().contentToString() else "kotlin"} | fds=$fdsBefore->$fdsAfter added=$addedFds",
             )
             dir.deleteRecursively()
         }
@@ -578,6 +592,21 @@ class ProductionStressInstrumentedTest {
     }
 
     private fun countOpenFds(): Int = File("/proc/self/fd").listFiles()?.size ?: -1
+
+    private fun snapshotFds(): Map<String, String> {
+        val dir = File("/proc/self/fd")
+        val files = dir.listFiles() ?: return emptyMap()
+        val out = LinkedHashMap<String, String>(files.size)
+        for (f in files) {
+            val target = try {
+                android.system.Os.readlink(f.absolutePath)
+            } catch (_: Exception) {
+                "?"
+            }
+            out[f.name] = target
+        }
+        return out
+    }
 
     private fun generateRealisticCorpus(totalRules: Int): String = buildString(totalRules * 44) {
         val hostCount = (totalRules * 50) / 100
