@@ -40,6 +40,27 @@ class DataStoreAppPreferences @Inject constructor(
     override val settings: Flow<AppSettings> = dataStore.data.map { prefs -> prefs.toAppSettings() }
         .distinctUntilChanged()
 
+    override val themeMode: Flow<Int> =
+        dataStore.data.map { it[KEY_THEME_MODE] ?: AppThemeMode.SYSTEM }.distinctUntilChanged()
+    override val hasStoredThemeMode: Flow<Boolean> =
+        dataStore.data.map { it.contains(KEY_THEME_MODE) }.distinctUntilChanged()
+    override val dynamicColor: Flow<Boolean> =
+        dataStore.data.map { it[KEY_DYNAMIC_COLOR] ?: true }.distinctUntilChanged()
+    override val pureBlack: Flow<Boolean> =
+        dataStore.data.map { it[KEY_PURE_BLACK] ?: false }.distinctUntilChanged()
+    override val highRefreshRate: Flow<Boolean> =
+        dataStore.data.map { it[KEY_HIGH_REFRESH_RATE] ?: true }.distinctUntilChanged()
+    override val selectedThemeColor: Flow<Int> =
+        dataStore.data.map { it[KEY_SELECTED_THEME_COLOR] ?: DEFAULT_THEME_COLOR_ARGB }.distinctUntilChanged()
+    override val onboardingCompleted: Flow<Boolean> =
+        dataStore.data.map { it[KEY_ONBOARDING_COMPLETED] ?: false }.distinctUntilChanged()
+    override val languageTag: Flow<String?> =
+        dataStore.data.map { it[KEY_LANGUAGE_TAG] }.distinctUntilChanged()
+    override val autoUpdateCheck: Flow<Boolean> =
+        dataStore.data.map { it[KEY_AUTO_UPDATE_CHECK] ?: true }.distinctUntilChanged()
+    override val showUpdateDialogOnLaunch: Flow<Boolean> =
+        dataStore.data.map { it[KEY_SHOW_UPDATE_DIALOG_ON_LAUNCH] ?: true }.distinctUntilChanged()
+
     init {
         appScope.launch {
             // One-time migration: seed DataStore from legacy SharedPrefs on pre-DataStore installs.
@@ -67,27 +88,6 @@ class DataStoreAppPreferences @Inject constructor(
                 }
         }
     }
-
-    override val themeMode: Flow<Int> =
-        dataStore.data.map { it[KEY_THEME_MODE] ?: AppThemeMode.SYSTEM }.distinctUntilChanged()
-    override val hasStoredThemeMode: Flow<Boolean> =
-        dataStore.data.map { it.contains(KEY_THEME_MODE) }.distinctUntilChanged()
-    override val dynamicColor: Flow<Boolean> =
-        dataStore.data.map { it[KEY_DYNAMIC_COLOR] ?: true }.distinctUntilChanged()
-    override val pureBlack: Flow<Boolean> =
-        dataStore.data.map { it[KEY_PURE_BLACK] ?: false }.distinctUntilChanged()
-    override val highRefreshRate: Flow<Boolean> =
-        dataStore.data.map { it[KEY_HIGH_REFRESH_RATE] ?: true }.distinctUntilChanged()
-    override val selectedThemeColor: Flow<Int> =
-        dataStore.data.map { it[KEY_SELECTED_THEME_COLOR] ?: DEFAULT_THEME_COLOR_ARGB }.distinctUntilChanged()
-    override val onboardingCompleted: Flow<Boolean> =
-        dataStore.data.map { it[KEY_ONBOARDING_COMPLETED] ?: false }.distinctUntilChanged()
-    override val languageTag: Flow<String?> =
-        dataStore.data.map { it[KEY_LANGUAGE_TAG] }.distinctUntilChanged()
-    override val autoUpdateCheck: Flow<Boolean> =
-        dataStore.data.map { it[KEY_AUTO_UPDATE_CHECK] ?: true }.distinctUntilChanged()
-    override val showUpdateDialogOnLaunch: Flow<Boolean> =
-        dataStore.data.map { it[KEY_SHOW_UPDATE_DIALOG_ON_LAUNCH] ?: true }.distinctUntilChanged()
     override val videoDownloadButton: Flow<Boolean> =
         dataStore.data.map { it[KEY_VIDEO_DOWNLOAD_BUTTON] ?: true }.distinctUntilChanged()
     override val browserNavigationBarPosition: Flow<Int> =
