@@ -144,6 +144,40 @@ fn resolve_engine(handle: jlong) -> Option<Arc<LoadedEngine>> {
     ENGINES.read().ok()?.get(&handle).cloned()
 }
 
+/// Wait-free active-slot lookup (`handle == 0` uses `ArcSwap::load()` with zero atomic refcount writes).
+#[inline]
+fn with_engine<R, F>(handle: jlong, default: R, f: F) -> R
+where
+    F: FnOnce(&LoadedEngine) -> R,
+{
+    if handle == 0 {
+        let guard = ACTIVE_ENGINE.load();
+        f(&guard)
+    } else if let Some(eng) = ENGINES.read().ok().and_then(|m| m.get(&handle).cloned()) {
+        f(&eng)
+    } else {
+        default
+    }
+}
+
+/// Copies a short JNI string (such as HTTP method or hostname) into a caller-supplied stack buffer
+/// without heap allocation; falls back to `None` if null or longer than `buf`.
+#[inline]
+fn read_short_str<'b>(env: &mut JNIEnv<'_>, s: &JString<'_>, buf: &'b mut [u8]) -> Option<&'b str> {
+    if s.is_null() {
+        return None;
+    }
+    let jstr = env.get_string(s).ok()?;
+    let cow: std::borrow::Cow<'_, str> = (&jstr).into();
+    let bytes = cow.as_bytes();
+    if bytes.len() <= buf.len() {
+        buf[..bytes.len()].copy_from_slice(bytes);
+        std::str::from_utf8(&buf[..bytes.len()]).ok()
+    } else {
+        None
+    }
+}
+
 fn get_string(env: &mut JNIEnv<'_>, s: &JString<'_>) -> Option<String> {
     if s.is_null() {
         return None;
@@ -456,13 +490,16 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativePage
     page_url: JString<'_>,
 ) -> jint {
     jni_guard(0, || {
-        let Some(eng) = resolve_engine(handle) else {
-            return 0;
-        };
-        let Some(url) = get_string(&mut env, &page_url) else {
-            return 0;
-        };
-        eng.view().page_options(&url) as jint
+        with_engine(handle, 0, |eng| {
+            if page_url.is_null() {
+                return 0;
+            }
+            let Ok(url_jstr) = env.get_string(&page_url) else {
+                return 0;
+            };
+            let url: std::borrow::Cow<'_, str> = (&url_jstr).into();
+            eng.view().page_options(&url) as jint
+        })
     })
 }
 
@@ -479,25 +516,36 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeMatc
     page_options: jint,
     http_method: JString<'_>,
 ) -> jlong {
-    jni_guard(MatchOutcome::NO_MATCH.pack_jni(), || {
-        let Some(eng) = resolve_engine(handle) else {
-            return MatchOutcome::NO_MATCH.pack_jni();
-        };
-        let Some(url_str) = get_string(&mut env, &url) else {
-            return MatchOutcome::NO_MATCH.pack_jni();
-        };
-        let ph = get_string(&mut env, &page_host);
-        let method_str = get_string(&mut env, &http_method).unwrap_or_else(|| "GET".to_owned());
-        eng.view()
-            .match_request(
-                &url_str,
-                rtype as u32,
-                alt_types as u32,
-                ph.as_deref(),
-                page_options as u32,
-                &method_str,
-            )
-            .pack_jni()
+    let default = MatchOutcome::NO_MATCH.pack_jni();
+    jni_guard(default, || {
+        with_engine(handle, default, |eng| {
+            if url.is_null() {
+                return default;
+            }
+            let mut host_buf = [0u8; 256];
+            let mut method_buf = [0u8; 16];
+            let ph_stack = read_short_str(&mut env, &page_host, &mut host_buf);
+            let ph_heap = if ph_stack.is_none() && !page_host.is_null() {
+                get_string(&mut env, &page_host)
+            } else {
+                None
+            };
+            let method_str = read_short_str(&mut env, &http_method, &mut method_buf).unwrap_or("GET");
+            let Ok(url_jstr) = env.get_string(&url) else {
+                return default;
+            };
+            let url_cow: std::borrow::Cow<'_, str> = (&url_jstr).into();
+            eng.view()
+                .match_request(
+                    &url_cow,
+                    rtype as u32,
+                    alt_types as u32,
+                    ph_stack.or(ph_heap.as_deref()),
+                    page_options as u32,
+                    method_str,
+                )
+                .pack_jni()
+        })
     })
 }
 
@@ -509,15 +557,20 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeMatc
     url: JString<'_>,
     http_method: JString<'_>,
 ) -> jlong {
-    jni_guard(MatchOutcome::NO_MATCH.pack_jni(), || {
-        let Some(eng) = resolve_engine(handle) else {
-            return MatchOutcome::NO_MATCH.pack_jni();
-        };
-        let Some(url_str) = get_string(&mut env, &url) else {
-            return MatchOutcome::NO_MATCH.pack_jni();
-        };
-        let method_str = get_string(&mut env, &http_method).unwrap_or_else(|| "GET".to_owned());
-        eng.view().match_document(&url_str, &method_str).pack_jni()
+    let default = MatchOutcome::NO_MATCH.pack_jni();
+    jni_guard(default, || {
+        with_engine(handle, default, |eng| {
+            if url.is_null() {
+                return default;
+            }
+            let mut method_buf = [0u8; 16];
+            let method_str = read_short_str(&mut env, &http_method, &mut method_buf).unwrap_or("GET");
+            let Ok(url_jstr) = env.get_string(&url) else {
+                return default;
+            };
+            let url_cow: std::borrow::Cow<'_, str> = (&url_jstr).into();
+            eng.view().match_document(&url_cow, method_str).pack_jni()
+        })
     })
 }
 
@@ -692,17 +745,24 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeCosm
     cosmetic_filtering: jboolean,
 ) -> jstring {
     jni_guard(std::ptr::null_mut(), || {
-        let Some(eng) = resolve_engine(handle) else {
-            return new_jstring(&env, EMPTY_COSMETIC_PAYLOAD);
-        };
-        let Some(frame) = get_string(&mut env, &frame_url) else {
-            return new_jstring(&env, EMPTY_COSMETIC_PAYLOAD);
-        };
-        let top = get_string(&mut env, &top_url);
-        let payload = eng
-            .view()
-            .cosmetic_payload(&frame, top.as_deref(), cosmetic_filtering != 0);
-        new_jstring(&env, &payload)
+        let payload = with_engine(handle, None, |eng| {
+            if frame_url.is_null() {
+                return None;
+            }
+            let top = get_string(&mut env, &top_url);
+            let Ok(frame_jstr) = env.get_string(&frame_url) else {
+                return None;
+            };
+            let frame_cow: std::borrow::Cow<'_, str> = (&frame_jstr).into();
+            Some(
+                eng.view()
+                    .cosmetic_payload(&frame_cow, top.as_deref(), cosmetic_filtering != 0),
+            )
+        });
+        match payload {
+            Some(p) => new_jstring(&env, &p),
+            None => new_jstring(&env, EMPTY_COSMETIC_PAYLOAD),
+        }
     })
 }
 
@@ -716,15 +776,20 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeGene
     tokens: JString<'_>,
 ) -> jstring {
     jni_guard(std::ptr::null_mut(), || {
-        let Some(eng) = resolve_engine(handle) else {
-            return new_jstring(&env, "");
-        };
-        let Some(frame) = get_string(&mut env, &frame_url) else {
-            return new_jstring(&env, "");
-        };
-        let top = get_string(&mut env, &top_url);
-        let toks = get_string(&mut env, &tokens).unwrap_or_default();
-        let css = eng.view().generic_css(&frame, top.as_deref(), &toks);
+        let css = with_engine(handle, String::new(), |eng| {
+            let Some(frame) = get_string(&mut env, &frame_url) else {
+                return String::new();
+            };
+            let top = get_string(&mut env, &top_url);
+            if tokens.is_null() {
+                return String::new();
+            }
+            let Ok(toks_jstr) = env.get_string(&tokens) else {
+                return String::new();
+            };
+            let toks_cow: std::borrow::Cow<'_, str> = (&toks_jstr).into();
+            eng.view().generic_css(&frame, top.as_deref(), &toks_cow)
+        });
         new_jstring(&env, &css)
     })
 }

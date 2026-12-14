@@ -883,16 +883,23 @@ impl<'a> EngineView<'a> {
         } else {
             url
         };
-        lower_buf.clear();
-        if bounded.is_ascii() {
-            lower_buf.reserve(bounded.len());
-            for b in bounded.bytes() {
-                lower_buf.push(b.to_ascii_lowercase() as char);
-            }
+        let lower: &'b str = if bounded
+            .bytes()
+            .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+        {
+            bounded
         } else {
-            lower_buf.push_str(&bounded.to_lowercase());
-        }
-        let lower: &'b str = lower_buf.as_str();
+            lower_buf.clear();
+            if bounded.is_ascii() {
+                lower_buf.reserve(bounded.len());
+                for b in bounded.bytes() {
+                    lower_buf.push(b.to_ascii_lowercase() as char);
+                }
+            } else {
+                lower_buf.push_str(&bounded.to_lowercase());
+            }
+            lower_buf.as_str()
+        };
         let raw_url = if lower.len() == bounded.len() {
             bounded
         } else {
@@ -1245,7 +1252,7 @@ impl<'a> EngineView<'a> {
         &self,
         frame: HostContext<'_>,
         top: Option<HostContext<'_>>,
-    ) -> ResolvedHostCosmetics {
+    ) -> ResolvedHostCosmetics<'a> {
         let frame_top = top.filter(|t| t.host != frame.host);
         let mut candidate_ids: Vec<u32> = Vec::new();
         let mut seen_cand: HashSet<u32> = HashSet::new();
@@ -1281,7 +1288,7 @@ impl<'a> EngineView<'a> {
             }
         }
 
-        let mut exception_keys: HashSet<String> = HashSet::new();
+        let mut exception_keys: HashSet<&'a str> = HashSet::new();
         let mut all_scriptlets_disabled = self.has_generic_exception(ALL_SCRIPTLETS_KEY);
         let mut applicable: Vec<u32> = Vec::with_capacity(candidate_ids.len());
 
@@ -1295,18 +1302,18 @@ impl<'a> EngineView<'a> {
                 if f.kind == CosmeticKind::Scriptlet as u8 && k == ALL_SCRIPTLETS_KEY {
                     all_scriptlets_disabled = true;
                 }
-                exception_keys.insert(k.to_owned());
+                exception_keys.insert(k);
             } else {
                 applicable.push(id);
             }
         }
 
         let mut specific_css: Vec<String> = Vec::new();
-        let mut seen_css: HashSet<String> = HashSet::new();
+        let mut seen_css: HashSet<u64> = HashSet::new();
         let mut procedural: Vec<String> = Vec::new();
-        let mut seen_proc: HashSet<String> = HashSet::new();
+        let mut seen_proc: HashSet<&'a str> = HashSet::new();
         let mut scriptlets: Vec<(String, Vec<String>)> = Vec::new();
-        let mut seen_scriptlets: HashSet<String> = HashSet::new();
+        let mut seen_scriptlets: HashSet<&'a str> = HashSet::new();
 
         for id in applicable {
             let f = &self.data.cosmetic_table[id as usize];
@@ -1317,28 +1324,28 @@ impl<'a> EngineView<'a> {
             match f.kind {
                 k if k == CosmeticKind::Hide as u8 => {
                     let css = hide_rule(self.span_str(&f.selector));
-                    if seen_css.insert(css.clone()) {
+                    if seen_css.insert(fnv_hash_str(&css)) {
                         specific_css.push(css);
                     }
                 }
                 k if k == CosmeticKind::Style as u8 => {
                     if f.has_style_css {
-                        let css = self.span_str(&f.style_css).to_owned();
-                        if seen_css.insert(css.clone()) {
-                            specific_css.push(css);
+                        let css_str = self.span_str(&f.style_css);
+                        if seen_css.insert(fnv_hash_str(css_str)) {
+                            specific_css.push(css_str.to_owned());
                         }
                     }
                 }
                 k if k == CosmeticKind::Procedural as u8 => {
-                    let sel = self.span_str(&f.selector).to_owned();
-                    if seen_proc.insert(sel.clone()) {
-                        procedural.push(sel);
+                    let sel = self.span_str(&f.selector);
+                    if seen_proc.insert(sel) {
+                        procedural.push(sel.to_owned());
                     }
                 }
                 k if k == CosmeticKind::Scriptlet as u8
                     && !all_scriptlets_disabled
                     && f.has_scriptlet
-                    && seen_scriptlets.insert(key.to_owned()) =>
+                    && seen_scriptlets.insert(key) =>
                 {
                     scriptlets.push(self.extract_scriptlet(f));
                 }
@@ -1353,7 +1360,7 @@ impl<'a> EngineView<'a> {
                 let dom = f.domains_idx.to_native();
                 if exception_keys.contains(key)
                     || (dom != NO_CONSTRAINT && !self.matches_constraint(dom, frame))
-                    || !seen_scriptlets.insert(key.to_owned())
+                    || !seen_scriptlets.insert(key)
                 {
                     continue;
                 }
@@ -1401,11 +1408,11 @@ impl<'a> EngineView<'a> {
     }
 }
 
-struct ResolvedHostCosmetics {
+struct ResolvedHostCosmetics<'a> {
     specific_css: Vec<String>,
     procedural: Vec<String>,
     negated_generic_css: Vec<String>,
-    exception_keys: HashSet<String>,
+    exception_keys: HashSet<&'a str>,
     scriptlets: Vec<(String, Vec<String>)>,
 }
 

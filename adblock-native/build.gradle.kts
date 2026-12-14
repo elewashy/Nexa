@@ -21,10 +21,13 @@ plugins {
 }
 
 val disableNativeBuild = providers.gradleProperty("disableNativeBuild").orNull == "true"
-val nativeAbis = (providers.gradleProperty("nexaNativeAbis").orNull ?: "arm64-v8a,armeabi-v7a,x86_64")
-    .split(',')
-    .map(String::trim)
-    .filter(String::isNotEmpty)
+val explicitNativeAbis = providers.gradleProperty("nexaNativeAbis").orNull
+    ?.split(',')
+    ?.map(String::trim)
+    ?.filter(String::isNotEmpty)
+    ?.takeIf { it.isNotEmpty() }
+val debugDefaultAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+val releaseDefaultAbis = listOf("arm64-v8a", "armeabi-v7a")
 
 val localPropertiesFile = rootProject.file("local.properties")
 val localProperties = Properties().apply {
@@ -218,11 +221,13 @@ android {
 
 androidComponents {
     onVariants { variant ->
+        val variantAbis = explicitNativeAbis
+            ?: if (variant.buildType == "release") releaseDefaultAbis else debugDefaultAbis
         val taskName = "buildRustAndroidJniLibs${variant.name.replaceFirstChar(Char::uppercase)}"
         val cargoTask = tasks.register<BuildRustAndroidJniLibsTask>(taskName) {
             rustSources.from(rustSourceFiles)
             manifestPath.set(File(nativeWorkspaceDir, "Cargo.toml").absolutePath)
-            abis.set(nativeAbis)
+            abis.set(variantAbis)
             minSdkVersion.set(26)
             ndkHome.set(resolveNdkDir())
             disabled.set(disableNativeBuild)
