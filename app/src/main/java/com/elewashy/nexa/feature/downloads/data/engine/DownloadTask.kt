@@ -128,6 +128,9 @@ class DownloadTask(
                     if (segments.isNotEmpty()) segments.sumOf { it.effectiveDownloadedBytes } else item.downloadedBytes
                 }
                 item.downloadSpeedBytesPerSecond = 0
+                if (item.status == DownloadStatus.FAILED || item.status == DownloadStatus.COMPLETED) {
+                    closeAllSegmentHashers()
+                }
                 try { writer?.close() } finally { writer = null }
             }
         }
@@ -224,13 +227,14 @@ class DownloadTask(
                 worker(sample, output).download(response)
                 val elapsed = (System.nanoTime() - started).coerceAtLeast(1)
                 val fast = sampleSize.toDouble() * 1_000_000_000 / elapsed >= 32 * 1024 * 1024
-                val remainder = if (fast) SegmentPlan.createSingleSegment(total - sampleSize)
-                    else SegmentPlan.createSegments(total - sampleSize)
+                val remainder = if (fast) {
+                    SegmentPlan.createSingleSegment(total - sampleSize, startOffset = sampleSize, startId = 1)
+                } else {
+                    SegmentPlan.createSegments(total - sampleSize, startOffset = sampleSize, startId = 1)
+                }
                 synchronized(stateLock) {
                     placeholder.close()
-                    segments = listOf(sample) + remainder.mapIndexed { index, segment ->
-                        DownloadSegment(index + 1, sampleSize + segment.startByte, sampleSize + segment.endByte)
-                    }
+                    segments = listOf(sample) + remainder
                 }
             }
             val activeSegments = segments.filter { it.hasRemainingBytes }
@@ -270,6 +274,7 @@ class DownloadTask(
         if (!partFile.isFile) {
             // Recovery after a successful move followed by a process kill before the DB commit.
             if (segments.all { it.status == SegmentStatus.COMPLETED } && File(item.filePath).isFile && File(item.filePath).length() == item.totalBytes) {
+                closeAllSegmentHashers()
                 updateStatus(DownloadStatus.COMPLETED)
                 return
             }

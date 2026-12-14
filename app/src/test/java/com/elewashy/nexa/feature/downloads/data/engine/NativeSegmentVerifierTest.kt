@@ -190,6 +190,18 @@ class NativeSegmentVerifierTest {
 
         assertEquals(DownloadStatus.FAILED, item.status)
         assertEquals(DownloadTask.ERROR_UNSAFE_RESUME, item.errorMessage)
+        assertEquals(0L, NexaNative.debugHandleCounts()[2])
+    }
+
+    @Test
+    fun `SegmentPlan and unstarted DownloadSegments allocate zero native BLAKE3 handles`() {
+        assumeTrue("Host libnexa_native must be available", NexaNative.isAvailable)
+        val before = NexaNative.debugHandleCounts()[2]
+        val planned = SegmentPlan.createSegments(100L * 1024L * 1024L, startOffset = 256 * 1024L, startId = 1)
+        assertEquals(8, planned.size)
+        assertEquals(256 * 1024L, planned.first().startByte)
+        assertEquals(256 * 1024L + 100L * 1024L * 1024L - 1L, planned.last().endByte)
+        assertEquals(before, NexaNative.debugHandleCounts()[2])
     }
 
     @Test

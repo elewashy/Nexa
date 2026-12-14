@@ -11,13 +11,16 @@ data class DownloadSegment(
     @Volatile var status: SegmentStatus = SegmentStatus.PENDING,
 ) : Closeable {
     internal val digestLock = Any()
-    private var hasher: SegmentHasher = SegmentHasher.createDefault()
+    // Lazily allocated on first byte written (or restored) so placeholder/planned/completed
+    // segments never allocate native BLAKE3 hashers unnecessarily.
+    private var hasher: SegmentHasher? = null
     private var checksumBytes = -1L
     private var cachedChecksum: String? = null
 
     internal fun updateDigestAndAdvance(buffer: java.nio.ByteBuffer, count: Int) {
         synchronized(digestLock) {
-            hasher.update(buffer)
+            val active = hasher ?: SegmentHasher.createDefault().also { hasher = it }
+            active.update(buffer)
             downloadedBytes += count
         }
     }
@@ -26,7 +29,7 @@ data class DownloadSegment(
         synchronized(digestLock) {
             val previous = hasher
             hasher = restored
-            if (previous !== restored) previous.close()
+            if (previous != null && previous !== restored) previous.close()
             checksumBytes = -1L
             cachedChecksum = null
         }
@@ -44,19 +47,21 @@ data class DownloadSegment(
 
     override fun close() {
         synchronized(digestLock) {
+            val active = hasher ?: return
             // Preserve the last computed checksum before releasing native resources so
             // post-completion snapshots stay consistent.
             if (checksumBytes != downloadedBytes) {
-                cachedChecksum = hasher.checksum()
+                cachedChecksum = active.checksum()
                 checksumBytes = downloadedBytes
             }
-            hasher.close()
+            active.close()
+            hasher = null
         }
     }
 
     private fun checksumLocked(): String? {
         if (checksumBytes == downloadedBytes) return cachedChecksum
-        cachedChecksum = hasher.checksum()
+        cachedChecksum = hasher?.checksum()
         checksumBytes = downloadedBytes
         return cachedChecksum
     }
