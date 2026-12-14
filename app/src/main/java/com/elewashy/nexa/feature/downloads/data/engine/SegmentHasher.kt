@@ -49,16 +49,20 @@ internal class Sha256SegmentHasher(
     }
 
     override fun checksum(): String? = runCatching {
-        val bytes = (digest.clone() as MessageDigest).digest()
-        val digits = "0123456789abcdef"
-        buildString(bytes.size * 2) {
+        formatHex((digest.clone() as MessageDigest).digest())
+    }.getOrNull()
+
+    companion object {
+        private const val HEX_DIGITS = "0123456789abcdef"
+
+        fun formatHex(bytes: ByteArray): String = buildString(bytes.size * 2) {
             bytes.forEach { byte ->
                 val value = byte.toInt() and 255
-                append(digits[value ushr 4])
-                append(digits[value and 15])
+                append(HEX_DIGITS[value ushr 4])
+                append(HEX_DIGITS[value and 15])
             }
         }
-    }.getOrNull()
+    }
 }
 
 /**

@@ -5,13 +5,13 @@ Nexa uses a small, self-contained Rust workspace under `native/` bridged via dir
 ## Workspace Layout
 
 - `native/nexa-adblock-core` (`#![forbid(unsafe_code)]`):
-  - Full uBO/AdGuard filter list compiler, CSR hash indexes, flat UTF-8 string arena, interned `DomainConstraint` pool, static `psl` public-suffix resolver, `$removeparam`, `$csp`, `site>>` ancestor cosmetics, regex hostnames, scriptlet catalog, and `FilterRuleSyntax` classifier/normalizer.
+  - Full uBO/AdGuard filter list compiler, CSR hash indexes, flat UTF-8 string arena, interned `DomainConstraint` pool, compact data-driven Mozilla Public Suffix List resolver (`psl_db.rs`, ~130 KB `.rodata` + 2-slot per-thread cache), `$removeparam`, `$csp`, `site>>` ancestor cosmetics, regex hostnames, scriptlet catalog, and `FilterRuleSyntax` classifier/normalizer.
   - Zero-copy `rkyv` 16-byte-aligned binary snapshot format (`NXRS`) validated by magic header, ABI version, build+inputs key, CRC32 checksum, and `bytecheck` before any archived data is exposed.
 - `native/nexa-native-jni` (`cdylib` -> `libnexa_native.so`):
   - Direct JNI entry points wrapped in `catch_unwind` (panics never unwind across FFI).
-  - Wait-free `ArcSwap<LoadedEngine>` active slot (`handle == 0`) backed by read-only `memmap2::Mmap` snapshots in `noBackupFilesDir/adblock/engine.rkyv` updated via atomic `.tmp` + `rename(2)`.
-  - Cooperative `AtomicBool` compile cancellation tokens.
-  - Streaming zero-copy direct-`ByteBuffer` BLAKE3 hasher (`b3:` checkpoint prefix) and multi-threaded positional `pread` download resume verifier (`io_hash.rs`), fully backwards-compatible with legacy unprefixed SHA-256 Room checkpoints.
+  - Wait-free `ArcSwap<LoadedEngine>` active slot (`handle == 0`, zero atomic refcount writes via `ArcSwap::load()`) backed by read-only `memmap2::Mmap` snapshots in `noBackupFilesDir/adblock/engine.rkyv` updated via atomic `.tmp` + `rename(2)`.
+  - Cooperative `AtomicBool` compile cancellation tokens triggered immediately on `ioDispatcher` when inputs change.
+  - Streaming zero-copy direct-`ByteBuffer` BLAKE3 hasher (`b3:` checkpoint prefix, ARM64 NEON SIMD enabled on `aarch64`) and multi-threaded positional `pread` download resume verifier (`io_hash.rs`), fully backwards-compatible with legacy unprefixed SHA-256 Room checkpoints.
 - `adblock-native/`:
   - Android library module containing `NexaNative` and configuration-cache-safe Gradle tasks (`BuildRustAndroidJniLibsTask` via `cargo-ndk`, `BuildRustHostJniTask` for JVM unit tests).
 

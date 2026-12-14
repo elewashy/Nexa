@@ -386,15 +386,9 @@ class DownloadTask(
                             position += read
                             remaining -= read
                         }
-                        val bytes = (digest.clone() as java.security.MessageDigest).digest()
-                        val digits = "0123456789abcdef"
-                        val checksum = buildString(bytes.size * 2) {
-                            bytes.forEach { b ->
-                                val v = b.toInt() and 255
-                                append(digits[v ushr 4])
-                                append(digits[v and 15])
-                            }
-                        }
+                        val checksum = Sha256SegmentHasher.formatHex(
+                            (digest.clone() as java.security.MessageDigest).digest(),
+                        )
                         if (checksum != expected) {
                             throw UnsafeResumeException("Saved partial bytes failed integrity validation")
                         }

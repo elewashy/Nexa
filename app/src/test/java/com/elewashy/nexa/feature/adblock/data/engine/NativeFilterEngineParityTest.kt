@@ -163,10 +163,31 @@ class NativeFilterEngineParityTest {
             assertTrue(native.isPopupAllowlisted("https://allow-pop.example/x", newsN))
             assertFalse(native.isPopupAllowlisted("https://pop-target.example/x", newsN))
 
-            // Same-site checks including multi-part public suffix (co.uk)
+            // Same-site checks including multi-part public suffix (co.uk), bare public suffixes, wildcards, and exceptions
             assertTrue(native.isSameSite("https://a.example.com/", "https://b.example.com/"))
             assertFalse(native.isSameSite("https://a.example.co.uk/", "https://b.other.co.uk/"))
             assertTrue(native.isSameSite("https://a.example.co.uk/", "https://b.example.co.uk/"))
+            assertFalse(native.isSameSite("https://co.uk/", "https://example.co.uk/"))
+            assertTrue(native.isSameSite("https://sub.www.ck/", "https://www.ck/"))
+            assertFalse(native.isSameSite("https://a.b.ck/", "https://c.d.ck/"))
+        }
+    }
+
+    @Test
+    fun `pure hostname filter text is accurate even when document exception also exists`() {
+        val rules = """
+            ||both-doc-and-sub.example^
+            @@||both-doc-and-sub.example^${'$'}document
+        """.trimIndent()
+        val (kotlin, native) = compileBoth(Triple(rules, true, "edge"))
+        native.use {
+            val pageK = kotlin.pageContext("https://news.example/")
+            val pageN = native.pageContext("https://news.example/")
+            val rk = kotlin.matchRequest("https://both-doc-and-sub.example/ad.js", RequestType.SCRIPT, pageK)
+            val rn = native.matchRequest("https://both-doc-and-sub.example/ad.js", RequestType.SCRIPT, pageN)
+            assertEquals(MatchResult.Decision.BLOCK, rn.decision)
+            assertEquals("||both-doc-and-sub.example^", rk.filterText)
+            assertEquals(rk.filterText, rn.filterText)
         }
     }
 

@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 
 static PSL_BLOB: &[u8] = include_bytes!("../data/public_suffix_database.bin");
+const _: () = assert!(PSL_BLOB.len() >= 8);
 
 #[inline]
 fn slices() -> (&'static [u8], &'static [u8]) {
@@ -228,7 +229,10 @@ pub fn registrable_domain(host: &str) -> Option<&str> {
             let slot = &mut state.0[idx];
             slot.host[..bytes.len()].copy_from_slice(bytes);
             slot.host_len = bytes.len() as u8;
-            slot.reg_offset = result.map_or(u8::MAX, |off| off as u8);
+            slot.reg_offset = result.map_or(u8::MAX, |off| {
+                debug_assert!(off < 128);
+                off as u8
+            });
         });
     }
 

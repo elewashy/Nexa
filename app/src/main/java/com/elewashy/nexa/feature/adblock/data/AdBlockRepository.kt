@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -228,10 +229,13 @@ class AdBlockRepository @Inject constructor(
     @OptIn(FlowPreview::class)
     private suspend fun observeInputs() {
         try {
-            inputs.debounce(RECOMPILE_DEBOUNCE_MS).collect { latest ->
-                cancelActiveNativeCompile()
-                compileIfChanged(latest)
-            }
+            // Run upstream debounce + cancel notification on ioDispatcher so a newly emitted
+            // configuration immediately cancels an in-flight native compile on engineDispatcher.
+            inputs
+                .debounce(RECOMPILE_DEBOUNCE_MS)
+                .onEach { cancelActiveNativeCompile() }
+                .flowOn(ioDispatcher)
+                .collect { latest -> compileIfChanged(latest) }
         } catch (e: CancellationException) {
             cancelActiveNativeCompile()
             throw e

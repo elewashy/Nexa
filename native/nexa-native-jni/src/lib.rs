@@ -71,6 +71,9 @@ impl LoadedEngine {
 
     fn from_mmap(path: &Path, key: &str) -> Result<Option<Self>, std::io::Error> {
         let file = File::open(path)?;
+        if file.metadata()?.len() < 20 {
+            return Ok(None);
+        }
         // SAFETY: `path` lives in app-private `noBackupFilesDir`; writers always write to a
         // sibling `.tmp` file and atomically `rename(2)` over `path`, so this mapping's inode
         // is never mutated or truncated while mapped. Header, CRC32, and `rkyv` bytecheck are
@@ -582,17 +585,17 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeMatc
     opener_options: jint,
     user_gesture: jboolean,
 ) -> jlong {
-    jni_guard(MatchOutcome::NO_MATCH.pack_jni(), || {
-        let Some(eng) = resolve_engine(handle) else {
-            return MatchOutcome::NO_MATCH.pack_jni();
-        };
-        let Some(url_str) = get_string(&mut env, &url) else {
-            return MatchOutcome::NO_MATCH.pack_jni();
-        };
-        let oh = get_string(&mut env, &opener_host).unwrap_or_default();
-        eng.view()
-            .match_popup(&url_str, &oh, opener_options as u32, user_gesture != 0)
-            .pack_jni()
+    let default = MatchOutcome::NO_MATCH.pack_jni();
+    jni_guard(default, || {
+        with_engine(handle, default, |eng| {
+            let Some(url_str) = get_string(&mut env, &url) else {
+                return default;
+            };
+            let oh = get_string(&mut env, &opener_host).unwrap_or_default();
+            eng.view()
+                .match_popup(&url_str, &oh, opener_options as u32, user_gesture != 0)
+                .pack_jni()
+        })
     })
 }
 
@@ -606,21 +609,20 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeIsPo
     opener_options: jint,
 ) -> jboolean {
     jni_guard(JNI_FALSE, || {
-        let Some(eng) = resolve_engine(handle) else {
-            return JNI_FALSE;
-        };
-        let Some(url_str) = get_string(&mut env, &url) else {
-            return JNI_FALSE;
-        };
-        let oh = get_string(&mut env, &opener_host).unwrap_or_default();
-        if eng
-            .view()
-            .is_popup_allowlisted(&url_str, &oh, opener_options as u32)
-        {
-            JNI_TRUE
-        } else {
-            JNI_FALSE
-        }
+        with_engine(handle, JNI_FALSE, |eng| {
+            let Some(url_str) = get_string(&mut env, &url) else {
+                return JNI_FALSE;
+            };
+            let oh = get_string(&mut env, &opener_host).unwrap_or_default();
+            if eng
+                .view()
+                .is_popup_allowlisted(&url_str, &oh, opener_options as u32)
+            {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        })
     })
 }
 
@@ -633,18 +635,17 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeIsSa
     url_b: JString<'_>,
 ) -> jboolean {
     jni_guard(JNI_FALSE, || {
-        let Some(eng) = resolve_engine(handle) else {
-            return JNI_FALSE;
-        };
-        let (Some(a), Some(b)) = (get_string(&mut env, &url_a), get_string(&mut env, &url_b))
-        else {
-            return JNI_FALSE;
-        };
-        if eng.view().is_same_site(&a, &b) {
-            JNI_TRUE
-        } else {
-            JNI_FALSE
-        }
+        with_engine(handle, JNI_FALSE, |eng| {
+            let (Some(a), Some(b)) = (get_string(&mut env, &url_a), get_string(&mut env, &url_b))
+            else {
+                return JNI_FALSE;
+            };
+            if eng.view().is_same_site(&a, &b) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        })
     })
 }
 
@@ -656,13 +657,12 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeFilt
     filter_index: jint,
 ) -> jstring {
     jni_guard(std::ptr::null_mut(), || {
-        let Some(eng) = resolve_engine(handle) else {
-            return std::ptr::null_mut();
-        };
-        let Some(text) = eng.view().filter_text(filter_index as u32) else {
-            return std::ptr::null_mut();
-        };
-        new_jstring(&env, text)
+        with_engine(handle, std::ptr::null_mut(), |eng| {
+            let Some(text) = eng.view().filter_text(filter_index as u32) else {
+                return std::ptr::null_mut();
+            };
+            new_jstring(&env, text)
+        })
     })
 }
 
@@ -674,39 +674,33 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativePure
     url: JString<'_>,
 ) -> jstring {
     jni_guard(std::ptr::null_mut(), || {
-        let Some(eng) = resolve_engine(handle) else {
-            return std::ptr::null_mut();
-        };
-        let Some(url_str) = get_string(&mut env, &url) else {
-            return std::ptr::null_mut();
-        };
-        let Some(host) = host_of(&url_str) else {
-            return std::ptr::null_mut();
-        };
-        let outcome = eng.view().match_document(&url_str, "GET");
-        if let Some(txt) = eng.view().outcome_filter_text(&outcome) {
-            return new_jstring(&env, &txt);
-        }
-        // Fallback: return host rule directly if matched as pure hostname.
-        let bytes = host.as_bytes();
-        let view = eng.view();
-        let mut start = 0usize;
-        loop {
-            let h = nexa_adblock_core::hash::fnv_hash_bytes(&bytes[start..]);
-            if view
-                .data
-                .pure_hostnames
-                .binary_search_by_key(&h, |v| v.to_native())
-                .is_ok()
-            {
-                let rule = format!("||{}^", &host[start..]);
-                return new_jstring(&env, &rule);
+        with_engine(handle, std::ptr::null_mut(), |eng| {
+            let Some(url_str) = get_string(&mut env, &url) else {
+                return std::ptr::null_mut();
+            };
+            let Some(host) = host_of(&url_str) else {
+                return std::ptr::null_mut();
+            };
+            let bytes = host.as_bytes();
+            let view = eng.view();
+            let mut start = 0usize;
+            loop {
+                let h = nexa_adblock_core::hash::fnv_hash_bytes(&bytes[start..]);
+                if view
+                    .data
+                    .pure_hostnames
+                    .binary_search_by_key(&h, |v| v.to_native())
+                    .is_ok()
+                {
+                    let rule = format!("||{}^", &host[start..]);
+                    return new_jstring(&env, &rule);
+                }
+                match bytes[start..].iter().position(|&b| b == b'.') {
+                    Some(rel) => start += rel + 1,
+                    None => return std::ptr::null_mut(),
+                }
             }
-            match bytes[start..].iter().position(|&b| b == b'.') {
-                Some(rel) => start += rel + 1,
-                None => return std::ptr::null_mut(),
-            }
-        }
+        })
     })
 }
 
@@ -720,16 +714,15 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeRemo
     url: JString<'_>,
 ) -> jstring {
     jni_guard(std::ptr::null_mut(), || {
-        let Some(eng) = resolve_engine(handle) else {
-            return std::ptr::null_mut();
-        };
-        let Some(url_str) = get_string(&mut env, &url) else {
-            return std::ptr::null_mut();
-        };
-        match eng.view().remove_params(&url_str) {
-            Some(clean) => new_jstring(&env, &clean),
-            None => std::ptr::null_mut(),
-        }
+        with_engine(handle, std::ptr::null_mut(), |eng| {
+            let Some(url_str) = get_string(&mut env, &url) else {
+                return std::ptr::null_mut();
+            };
+            match eng.view().remove_params(&url_str) {
+                Some(clean) => new_jstring(&env, &clean),
+                None => std::ptr::null_mut(),
+            }
+        })
     })
 }
 
@@ -792,7 +785,7 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeGene
     })
 }
 
-/// Returns scriptlets for `host` serialized as newline-delimited NUL-separated `name\0arg1\0arg2` entries.
+/// Returns scriptlets for `host` serialized as a JSON array `[["name",["arg1","arg2"]],...]`.
 #[no_mangle]
 pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeScriptletsForHost(
     mut env: JNIEnv<'_>,
@@ -801,36 +794,35 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeScri
     host: JString<'_>,
 ) -> jstring {
     jni_guard(std::ptr::null_mut(), || {
-        let Some(eng) = resolve_engine(handle) else {
-            return new_jstring(&env, "");
-        };
-        let Some(h) = get_string(&mut env, &host) else {
-            return new_jstring(&env, "");
-        };
-        let calls = eng.view().scriptlets_for_host(&h);
-        if calls.is_empty() {
-            return new_jstring(&env, "");
-        }
-        // Encode as JSON array `[["name",["arg1","arg2"]],...]` (safe for any arg containing newlines/NUL).
-        let mut out = String::from("[");
-        for (i, (name, args)) in calls.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
+        let out = with_engine(handle, String::new(), |eng| {
+            let Some(h) = get_string(&mut env, &host) else {
+                return String::new();
+            };
+            let calls = eng.view().scriptlets_for_host(&h);
+            if calls.is_empty() {
+                return String::new();
             }
-            out.push_str("[\"");
-            nexa_adblock_core::snapshot::append_json_escaped_inner(name, &mut out);
-            out.push_str("\",[");
-            for (j, arg) in args.iter().enumerate() {
-                if j > 0 {
-                    out.push(',');
+            let mut json = String::from("[");
+            for (i, (name, args)) in calls.iter().enumerate() {
+                if i > 0 {
+                    json.push(',');
                 }
-                out.push('"');
-                nexa_adblock_core::snapshot::append_json_escaped_inner(arg, &mut out);
-                out.push('"');
+                json.push_str("[\"");
+                nexa_adblock_core::snapshot::append_json_escaped_inner(name, &mut json);
+                json.push_str("\",[");
+                for (j, arg) in args.iter().enumerate() {
+                    if j > 0 {
+                        json.push(',');
+                    }
+                    json.push('"');
+                    nexa_adblock_core::snapshot::append_json_escaped_inner(arg, &mut json);
+                    json.push('"');
+                }
+                json.push_str("]]");
             }
-            out.push_str("]]");
-        }
-        out.push(']');
+            json.push(']');
+            json
+        });
         new_jstring(&env, &out)
     })
 }
@@ -843,18 +835,18 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeStat
     handle: jlong,
 ) -> jstring {
     jni_guard(std::ptr::null_mut(), || {
-        let Some(eng) = resolve_engine(handle) else {
-            return new_jstring(&env, "0|0|0");
-        };
-        let view = eng.view();
-        let (net, cos, scr) = view.stats();
-        let mut out = format!("{net}|{cos}|{scr}");
-        for (src, cnt) in view.source_rule_counts() {
-            out.push('\n');
-            out.push_str(src);
-            out.push('\t');
-            out.push_str(&cnt.to_string());
-        }
+        let out = with_engine(handle, String::from("0|0|0"), |eng| {
+            let view = eng.view();
+            let (net, cos, scr) = view.stats();
+            let mut s = format!("{net}|{cos}|{scr}");
+            for (src, cnt) in view.source_rule_counts() {
+                s.push('\n');
+                s.push_str(src);
+                s.push('\t');
+                s.push_str(&cnt.to_string());
+            }
+            s
+        });
         new_jstring(&env, &out)
     })
 }

@@ -22,6 +22,7 @@ use std::os::unix::fs::FileExt;
 
 const READ_BUF_BYTES: usize = 128 * 1024;
 const MAX_VERIFY_THREADS: usize = 4;
+const MAX_VERIFY_SEGMENTS: usize = 1024;
 
 /// Sentinel return codes in a 1-element `LongArray` when `verifyBlake3Segments` fails.
 pub const VERIFY_ERR_EOF: i64 = -1;
@@ -95,7 +96,11 @@ pub fn verify_blake3_segments_core(
     if n == 0 {
         return Ok(Vec::new());
     }
-    if lengths.len() != n || expected_hexes.len() != n || keep_hasher.len() != n {
+    if n > MAX_VERIFY_SEGMENTS
+        || lengths.len() != n
+        || expected_hexes.len() != n
+        || keep_hasher.len() != n
+    {
         return Err(VERIFY_ERR_IO);
     }
 
@@ -290,17 +295,21 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeVeri
                         None => handles.push(0i64),
                     }
                 }
-                let Ok(arr) = env.new_long_array(handles.len() as i32) else {
-                    for h in handles {
-                        if h > 0 {
-                            if let Ok(mut map) = HASHERS.write() {
+                let release_all = |hs: &[i64]| {
+                    if let Ok(mut map) = HASHERS.write() {
+                        for &h in hs {
+                            if h > 0 {
                                 map.remove(&h);
                             }
                         }
                     }
+                };
+                let Ok(arr) = env.new_long_array(handles.len() as i32) else {
+                    release_all(&handles);
                     return std::ptr::null_mut();
                 };
                 if !handles.is_empty() && env.set_long_array_region(&arr, 0, &handles).is_err() {
+                    release_all(&handles);
                     return std::ptr::null_mut();
                 }
                 arr.into_raw()
