@@ -1,6 +1,6 @@
 package com.elewashy.nexa.feature.downloads.data.engine
 
-/** One worker owns each fixed byte interval. Counters/digest snapshots use the task state lock. */
+/** One worker owns each fixed byte interval. Per-segment digestLock avoids cross-worker SHA-256 contention. */
 data class DownloadSegment(
     val id: Int,
     val startByte: Long,
@@ -8,11 +8,33 @@ data class DownloadSegment(
     @Volatile var downloadedBytes: Long = 0,
     @Volatile var status: SegmentStatus = SegmentStatus.PENDING,
 ) {
+    internal val digestLock = Any()
     internal var digest: java.security.MessageDigest = java.security.MessageDigest.getInstance("SHA-256")
     private var checksumBytes = -1L
     private var cachedChecksum: String? = null
 
-    internal fun checksum(): String? {
+    internal fun updateDigestAndAdvance(buffer: java.nio.ByteBuffer, count: Int) {
+        synchronized(digestLock) {
+            digest.update(buffer)
+            downloadedBytes += count
+        }
+    }
+
+    internal fun setRestoredDigest(restored: java.security.MessageDigest) {
+        synchronized(digestLock) {
+            digest = restored
+            checksumBytes = -1L
+            cachedChecksum = null
+        }
+    }
+
+    internal fun snapshotBytesAndChecksum(): Pair<Long, String?> = synchronized(digestLock) {
+        effectiveDownloadedBytes to checksumLocked()
+    }
+
+    internal fun checksum(): String? = synchronized(digestLock) { checksumLocked() }
+
+    private fun checksumLocked(): String? {
         if (checksumBytes == downloadedBytes) return cachedChecksum
         cachedChecksum = runCatching {
             val bytes = (digest.clone() as java.security.MessageDigest).digest()

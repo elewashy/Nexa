@@ -100,10 +100,10 @@ class UpdateApkDownloader @Inject constructor(
         apk.delete()
         meta.delete()
 
-        downloadWithResume(release.downloadUrl, release.fileSize, partial, onProgress)
+        val inlineSha256 = downloadWithResume(release.downloadUrl, release.fileSize, partial, onProgress)
         currentCoroutineContext().ensureActive()
 
-        val actualSha256 = UpdateArtifactVerifier.sha256Hex(partial)
+        val actualSha256 = inlineSha256 ?: UpdateArtifactVerifier.sha256Hex(partial)
         val verifiedByChecksum = verifyChecksum(release, apk.name, actualSha256)
 
         if (!matchesRelease(partial, release)) {
@@ -139,19 +139,20 @@ class UpdateApkDownloader @Inject constructor(
         metadataFile(release).delete()
     }
 
+    /** Downloads into [partialFile] and returns the SHA-256 hex digest when hashed inline from byte 0. */
     private suspend fun downloadWithResume(
         url: String,
         expectedReleaseSize: Long,
         partialFile: File,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
-    ) {
+    ): String? {
         var retriedAfterInvalidRange = false
         while (true) {
             currentCoroutineContext().ensureActive()
             val existingBytes = if (partialFile.exists()) partialFile.length() else 0L
             if (expectedReleaseSize > 0L && existingBytes == expectedReleaseSize) {
                 onProgress(existingBytes, expectedReleaseSize)
-                return
+                return null
             }
             if (expectedReleaseSize > 0L && existingBytes > expectedReleaseSize) {
                 partialFile.delete()
@@ -199,13 +200,15 @@ class UpdateApkDownloader @Inject constructor(
                             var lastReportedNanos = System.nanoTime()
                             onProgress(totalRead, reportedTotal)
 
+                            val inlineDigest = if (!validPartial) java.security.MessageDigest.getInstance("SHA-256") else null
                             FileOutputStream(partialFile, validPartial).use { output ->
                                 val input = body.byteStream()
-                                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                                val buffer = ByteArray(IO_BUFFER_SIZE)
                                 var bytesRead: Int
                                 while (input.read(buffer).also { bytesRead = it } != -1) {
                                     currentCoroutineContext().ensureActive()
                                     output.write(buffer, 0, bytesRead)
+                                    inlineDigest?.update(buffer, 0, bytesRead)
                                     totalRead += bytesRead
                                     val now = System.nanoTime()
                                     if (now - lastReportedNanos >= PROGRESS_THROTTLE_NANOS) {
@@ -220,7 +223,7 @@ class UpdateApkDownloader @Inject constructor(
                             if (expectedTotal > 0L && partialFile.length() != expectedTotal) {
                                 throw Exception("Downloaded size does not match content length")
                             }
-                            return
+                            return inlineDigest?.digest()?.joinToString(separator = "") { "%02x".format(it) }
                         }
                     }
                 }
@@ -311,7 +314,7 @@ class UpdateApkDownloader @Inject constructor(
 
     private companion object {
         const val TAG = "UpdateApkDownloader"
-        const val DEFAULT_BUFFER_SIZE = 8192
+        const val IO_BUFFER_SIZE = 64 * 1024
         const val PROGRESS_THROTTLE_NANOS = 100_000_000L
         const val HTTP_PARTIAL_CONTENT = 206
         const val HTTP_RANGE_NOT_SATISFIABLE = 416

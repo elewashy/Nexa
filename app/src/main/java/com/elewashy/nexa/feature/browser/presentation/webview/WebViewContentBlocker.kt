@@ -162,8 +162,8 @@ class WebViewContentBlocker(
      * `shouldInterceptRequest` hook. Returns a replacement response for
      * blocked / redirected requests, or null to let the request through.
      */
-    fun intercept(request: WebResourceRequest): WebResourceResponse? {
-        val url = request.url.toString()
+    fun intercept(request: WebResourceRequest, precomputedUrl: String? = null): WebResourceResponse? {
+        val url = precomputedUrl ?: request.url.toString()
         if (!url.startsWith("http")) return null
         val engine = repository.awaitEngine()
         val policies = policyStore.awaitCurrent()
@@ -190,16 +190,28 @@ class WebViewContentBlocker(
             }
         }
 
-        val headers = request.requestHeaders
-        val referer = headers.header("Referer")
+        var referer: String? = null
+        var accept: String? = null
+        var hasRange = false
+        var hasOrigin = false
+        var contentType: String? = null
+        for ((name, value) in request.requestHeaders) {
+            when {
+                referer == null && name.equals("Referer", ignoreCase = true) -> referer = value
+                accept == null && name.equals("Accept", ignoreCase = true) -> accept = value
+                !hasRange && name.equals("Range", ignoreCase = true) -> hasRange = true
+                !hasOrigin && name.equals("Origin", ignoreCase = true) -> hasOrigin = true
+                contentType == null && name.equals("Content-Type", ignoreCase = true) -> contentType = value
+            }
+        }
         val documentUrl = referer?.takeIf { it.startsWith("http") } ?: page?.url
         val type = RequestTypeResolver.resolve(
             url = url,
-            accept = headers.header("Accept"),
-            hasRange = headers.header("Range") != null,
+            accept = accept,
+            hasRange = hasRange,
             method = request.method,
-            hasOrigin = headers.header("Origin") != null,
-            contentType = headers.header("Content-Type"),
+            hasOrigin = hasOrigin,
+            contentType = contentType,
             sameOrigin = documentUrl?.let { hostOf(it) == request.url.host?.lowercase() },
         )
         val top = currentPage(engine, policies)
@@ -435,8 +447,5 @@ class WebViewContentBlocker(
         private val EMPTY = ByteArray(0)
         private val CORS_HEADERS = mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-store")
         private const val EMPTY_PAYLOAD = "{\"css\":\"\",\"procedural\":[],\"generic\":false,\"scriptlets\":[]}"
-
-        private fun Map<String, String>.header(name: String): String? =
-            entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
     }
 }

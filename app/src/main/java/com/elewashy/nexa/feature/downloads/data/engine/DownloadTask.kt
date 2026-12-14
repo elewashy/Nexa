@@ -275,25 +275,49 @@ class DownloadTask(
 
     private suspend fun verifyRestoredBytes() {
         if (verifiedRestoredFile || restoredSegments.isEmpty()) return
-        java.io.RandomAccessFile(partFile, "r").use { file ->
-            val buffer = ByteArray(64 * 1024)
-            restoredSegments.filter { it.downloadedBytes > 0 }.forEach { state ->
-                val expected = state.sha256 ?: throw UnsafeResumeException("Saved partial bytes have no integrity checkpoint")
-                val digest = java.security.MessageDigest.getInstance("SHA-256")
-                file.seek(state.startByte)
-                var remaining = state.downloadedBytes
-                while (remaining > 0) {
-                    coroutineContext.ensureActive()
-                    val count = minOf(buffer.size.toLong(), remaining).toInt()
-                    file.readFully(buffer, 0, count)
-                    digest.update(buffer, 0, count)
-                    remaining -= count
-                }
-                val checksum = (digest.clone() as java.security.MessageDigest).digest().joinToString("") { "%02x".format(it) }
-                if (checksum != expected) {
-                    throw UnsafeResumeException("Saved partial bytes failed integrity validation")
-                }
-                synchronized(stateLock) { segments.first { it.startByte == state.startByte }.digest = digest }
+        val toVerify = restoredSegments.filter { it.downloadedBytes > 0 }
+        if (toVerify.isEmpty()) {
+            verifiedRestoredFile = true
+            return
+        }
+        val segmentMap = synchronized(stateLock) { segments.associateBy { it.startByte } }
+        java.nio.channels.FileChannel.open(partFile.toPath(), java.nio.file.StandardOpenOption.READ).use { channel ->
+            coroutineScope {
+                toVerify.map { state ->
+                    async(Dispatchers.IO) {
+                        val expected = state.sha256
+                            ?: throw UnsafeResumeException("Saved partial bytes have no integrity checkpoint")
+                        val digest = java.security.MessageDigest.getInstance("SHA-256")
+                        val buffer = java.nio.ByteBuffer.allocateDirect(64 * 1024)
+                        var position = state.startByte
+                        var remaining = state.downloadedBytes
+                        while (remaining > 0) {
+                            coroutineContext.ensureActive()
+                            buffer.clear()
+                            buffer.limit(minOf(buffer.capacity().toLong(), remaining).toInt())
+                            val read = channel.read(buffer, position)
+                            if (read < 0) throw java.io.EOFException("Saved partial file truncated")
+                            if (read == 0) continue
+                            buffer.flip()
+                            digest.update(buffer)
+                            position += read
+                            remaining -= read
+                        }
+                        val bytes = (digest.clone() as java.security.MessageDigest).digest()
+                        val digits = "0123456789abcdef"
+                        val checksum = buildString(bytes.size * 2) {
+                            bytes.forEach { b ->
+                                val v = b.toInt() and 255
+                                append(digits[v ushr 4])
+                                append(digits[v and 15])
+                            }
+                        }
+                        if (checksum != expected) {
+                            throw UnsafeResumeException("Saved partial bytes failed integrity validation")
+                        }
+                        segmentMap.getValue(state.startByte).setRestoredDigest(digest)
+                    }
+                }.awaitAll()
             }
         }
         verifiedRestoredFile = true
@@ -320,13 +344,22 @@ class DownloadTask(
         onProgress(this)
     }
 
-    fun snapshotProgress(allowRestoredFallback: Boolean = true): ProgressSnapshot = synchronized(stateLock) {
-        val current = if (segments.isNotEmpty()) segments.map { segment ->
-            PersistedSegment(segment.startByte, segment.endByte, segment.effectiveDownloadedBytes, segment.status == SegmentStatus.COMPLETED,
-                if (restoredSegments.isNotEmpty() && !verifiedRestoredFile) restoredSegments.firstOrNull { it.startByte == segment.startByte }?.sha256 else segment.checksum())
+    fun snapshotProgress(allowRestoredFallback: Boolean = true): ProgressSnapshot {
+        val (snapshotSegments, total) = synchronized(stateLock) { segments to item.totalBytes }
+        val current = if (snapshotSegments.isNotEmpty()) snapshotSegments.map { segment ->
+            val (bytes, computedSha) = segment.snapshotBytesAndChecksum()
+            val sha = if (restoredSegments.isNotEmpty() && !verifiedRestoredFile) {
+                restoredSegments.firstOrNull { it.startByte == segment.startByte }?.sha256
+            } else {
+                computedSha
+            }
+            PersistedSegment(segment.startByte, segment.endByte, bytes, segment.status == SegmentStatus.COMPLETED, sha)
         } else if (allowRestoredFallback) restoredSegments else emptyList()
-        ProgressSnapshot(if (current.isNotEmpty()) current.sumOf { it.downloadedBytes } else item.downloadedBytes, item.totalBytes,
-            current.filter { it.endByte >= it.startByte && it.endByte < Long.MAX_VALUE })
+        return ProgressSnapshot(
+            if (current.isNotEmpty()) current.sumOf { it.downloadedBytes } else item.downloadedBytes,
+            total,
+            current.filter { it.endByte >= it.startByte && it.endByte < Long.MAX_VALUE },
+        )
     }
 
     private suspend fun finalize(output: SegmentFileWriter) {

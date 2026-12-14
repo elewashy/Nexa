@@ -28,11 +28,11 @@ import java.security.MessageDigest
  */
 object UpdateArtifactVerifier {
 
-    /** Hex-encoded SHA-256 of [file], computed with streaming reads. */
+    /** Hex-encoded SHA-256 of [file], computed with streaming 64 KiB reads. */
     fun sha256Hex(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            val buffer = ByteArray(64 * 1024)
             var read: Int
             while (input.read(buffer).also { read = it } != -1) {
                 digest.update(buffer, 0, read)
