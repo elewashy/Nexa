@@ -97,9 +97,23 @@ object NexaNative {
         pageHost: String?,
         pageOptions: Int,
         method: String,
-    ): Long = nativeMatchRequest(handle, url, type, altTypes, pageHost, pageOptions, method)
+    ): Long = nativeMatchRequest(handle, url, type, altTypes, pageHost, pageOptions, methodBit(method))
 
-    fun matchDocument(handle: Long, url: String, method: String): Long = nativeMatchDocument(handle, url, method)
+    fun matchDocument(handle: Long, url: String, method: String): Long =
+        nativeMatchDocument(handle, url, methodBit(method))
+
+    private fun methodBit(method: String): Int = when {
+        method == "GET" || method.equals("GET", ignoreCase = true) -> 1
+        method == "POST" || method.equals("POST", ignoreCase = true) -> 1 shl 1
+        method.equals("PUT", ignoreCase = true) -> 1 shl 2
+        method.equals("DELETE", ignoreCase = true) -> 1 shl 3
+        method.equals("HEAD", ignoreCase = true) -> 1 shl 4
+        method.equals("OPTIONS", ignoreCase = true) -> 1 shl 5
+        method.equals("PATCH", ignoreCase = true) -> 1 shl 6
+        method.equals("CONNECT", ignoreCase = true) -> 1 shl 7
+        method.equals("TRACE", ignoreCase = true) -> 1 shl 8
+        else -> 1
+    }
 
     fun matchPopup(
         handle: Long,
@@ -208,9 +222,9 @@ object NexaNative {
         altTypes: Int,
         pageHost: String?,
         pageOptions: Int,
-        method: String,
+        methodBit: Int,
     ): Long
-    @JvmStatic private external fun nativeMatchDocument(handle: Long, url: String, method: String): Long
+    @JvmStatic private external fun nativeMatchDocument(handle: Long, url: String, methodBit: Int): Long
     @JvmStatic private external fun nativeMatchPopup(
         handle: Long,
         url: String,

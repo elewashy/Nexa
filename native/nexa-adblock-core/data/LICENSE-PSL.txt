@@ -1,0 +1,8 @@
+Public Suffix List Data Attribution
+=====================================
+
+`public_suffix_database.bin` contains the Mozilla Public Suffix List
+(https://publicsuffix.org/) in the sorted binary format distributed by OkHttp.
+
+The Mozilla Public Suffix List is subject to the terms of the Mozilla Public
+License, v. 2.0 (MPL-2.0): https://mozilla.org/MPL/2.0/

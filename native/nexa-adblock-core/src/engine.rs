@@ -260,16 +260,33 @@ impl<'a> EngineView<'a> {
         page_options: u32,
         http_method: &str,
     ) -> MatchOutcome {
+        let m = match method::from_name(http_method) {
+            0 => method::GET,
+            v => v,
+        };
+        self.match_request_with_method(url, rtype, alt_types, page_host, page_options, m)
+    }
+
+    /// Evaluates a subresource request using a pre-resolved `types::method` bitmask.
+    pub fn match_request_with_method(
+        &self,
+        url: &str,
+        rtype: u32,
+        alt_types: u32,
+        page_host: Option<&str>,
+        page_options: u32,
+        method_bit: u32,
+    ) -> MatchOutcome {
         if page_options & page_option::DISABLE_NETWORK != 0 {
             return MatchOutcome::PAGE_ALLOWLISTED;
         }
         let mut lower_buf = String::new();
-        let Some((req, keys)) = self.build_request(
+        let Some((req, keys)) = self.build_request_with_method(
             url,
             rtype,
             alt_types,
             page_host.filter(|h| !h.is_empty()),
-            http_method,
+            if method_bit == 0 { method::GET } else { method_bit },
             &mut lower_buf,
         ) else {
             return MatchOutcome::NO_MATCH;
@@ -280,17 +297,26 @@ impl<'a> EngineView<'a> {
 
     /// Evaluates a top-level document navigation.
     pub fn match_document(&self, url: &str, http_method: &str) -> MatchOutcome {
+        let m = match method::from_name(http_method) {
+            0 => method::GET,
+            v => v,
+        };
+        self.match_document_with_method(url, m)
+    }
+
+    /// Evaluates a top-level document navigation using a pre-resolved `types::method` bitmask.
+    pub fn match_document_with_method(&self, url: &str, method_bit: u32) -> MatchOutcome {
         let opts = self.page_options(url);
         if opts & page_option::DISABLE_NETWORK != 0 {
             return MatchOutcome::PAGE_ALLOWLISTED;
         }
         let mut lower_buf = String::new();
-        let Some((req, keys)) = self.build_request(
+        let Some((req, keys)) = self.build_request_with_method(
             url,
             request_type::DOCUMENT,
             0,
             None,
-            http_method,
+            if method_bit == 0 { method::GET } else { method_bit },
             &mut lower_buf,
         ) else {
             return MatchOutcome::NO_MATCH;
@@ -873,6 +899,22 @@ impl<'a> EngineView<'a> {
         http_method: &str,
         lower_buf: &'b mut String,
     ) -> Option<(EvalRequest<'b>, EvalKeys)> {
+        let m = match method::from_name(http_method) {
+            0 => method::GET,
+            v => v,
+        };
+        self.build_request_with_method(url, rtype, alt_types, page_host, m, lower_buf)
+    }
+
+    fn build_request_with_method<'b>(
+        &self,
+        url: &'b str,
+        rtype: u32,
+        alt_types: u32,
+        page_host: Option<&'b str>,
+        m: u32,
+        lower_buf: &'b mut String,
+    ) -> Option<(EvalRequest<'b>, EvalKeys)> {
         let bounded = if url.len() > MAX_URL_LENGTH {
             // Cut safely on a UTF-8 char boundary.
             let mut end = MAX_URL_LENGTH;
@@ -927,10 +969,6 @@ impl<'a> EngineView<'a> {
                 != page_ctx.registrable.unwrap_or(page_ctx.host)
         };
 
-        let m = match method::from_name(http_method) {
-            0 => method::GET,
-            v => v,
-        };
         let req = EvalRequest {
             raw_url,
             url: lower,

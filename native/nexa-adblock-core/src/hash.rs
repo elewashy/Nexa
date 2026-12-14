@@ -1,6 +1,6 @@
 //! 64-bit FNV-1a hashing, hostname normalization (IDNA), and static PSL resolution.
 
-use psl::Psl;
+use crate::psl_db;
 use smallvec::SmallVec;
 
 pub const FNV_OFFSET: u64 = 0xcbf29ce484222325;
@@ -146,30 +146,13 @@ pub fn host_of(url: &str) -> Option<String> {
     Some(url[s..e].to_ascii_lowercase())
 }
 
-/// Zero-allocation registrable domain (eTLD+1) using compile-time static Public Suffix List.
+/// Zero-allocation registrable domain (eTLD+1) using compact static Public Suffix List.
 #[inline]
 pub fn registrable_domain(host: &str) -> Option<&str> {
     if host.is_empty() || is_ip_address(host) {
         return None;
     }
-    if let Some(domain) = psl::List.domain(host.as_bytes()) {
-        let d = std::str::from_utf8(domain.as_bytes()).ok()?;
-        // Reject bare public suffixes where domain == suffix.
-        if d.contains('.') {
-            return Some(d);
-        }
-    }
-    // Fallback for private/unlisted TLDs (e.g. `.example`, `.test`, `.local` used in tests)
-    // matching HeuristicRegistrableDomainResolver.
-    let last_dot = host.rfind('.')?;
-    if last_dot == 0 {
-        return None;
-    }
-    let second_dot = host[..last_dot].rfind('.');
-    Some(match second_dot {
-        Some(idx) => &host[idx + 1..],
-        None => host,
-    })
+    psl_db::registrable_domain(host)
 }
 
 /// Lightweight borrowed host context (zero allocations!).

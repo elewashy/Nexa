@@ -11,8 +11,14 @@ crate-type = ["cdylib"]
 
 [dependencies]
 arc-swap = "1.7"
-blake3 = "1.8"
 jni = "0.21"
 memmap2 = "0.9"
 nexa-adblock-core = { path = "../nexa-adblock-core" }
 rkyv = { version = "0.8", features = ["bytecheck"] }
+
+# ARMv8-A (aarch64) mandates NEON SIMD; enabling `neon` accelerates BLAKE3 ~3-5x on Android arm64-v8a.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+blake3 = { version = "1.8", features = ["neon"] }
+
+[target.'cfg(not(target_arch = "aarch64"))'.dependencies]
+blake3 = "1.8"

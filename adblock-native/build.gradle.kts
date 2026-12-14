@@ -213,7 +213,7 @@ abstract class BuildRustHostJniTask : DefaultTask() {
 
 val nativeWorkspaceDir = rootProject.file("native")
 val rustSourceFiles = fileTree(nativeWorkspaceDir) {
-    include("Cargo.toml", "Cargo.lock", ".cargo/config.toml", "**/Cargo.toml", "**/src/**")
+    include("Cargo.toml", "Cargo.lock", ".cargo/config.toml", "**/Cargo.toml", "**/src/**", "**/data/**")
     exclude("target/**")
 }
 

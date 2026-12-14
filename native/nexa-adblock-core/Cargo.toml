@@ -8,7 +8,6 @@ rust-version.workspace = true
 [dependencies]
 crc32fast = "1.4"
 idna = "1.0"
-psl = "2.1"
 regex = { version = "1.11", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 rkyv = { version = "0.8", features = ["bytecheck"] }
 smallvec = "1.13"

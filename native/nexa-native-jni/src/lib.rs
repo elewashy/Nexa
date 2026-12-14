@@ -514,7 +514,7 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeMatc
     alt_types: jint,
     page_host: JString<'_>,
     page_options: jint,
-    http_method: JString<'_>,
+    method_bit: jint,
 ) -> jlong {
     let default = MatchOutcome::NO_MATCH.pack_jni();
     jni_guard(default, || {
@@ -523,26 +523,24 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeMatc
                 return default;
             }
             let mut host_buf = [0u8; 256];
-            let mut method_buf = [0u8; 16];
             let ph_stack = read_short_str(&mut env, &page_host, &mut host_buf);
             let ph_heap = if ph_stack.is_none() && !page_host.is_null() {
                 get_string(&mut env, &page_host)
             } else {
                 None
             };
-            let method_str = read_short_str(&mut env, &http_method, &mut method_buf).unwrap_or("GET");
             let Ok(url_jstr) = env.get_string(&url) else {
                 return default;
             };
             let url_cow: std::borrow::Cow<'_, str> = (&url_jstr).into();
             eng.view()
-                .match_request(
+                .match_request_with_method(
                     &url_cow,
                     rtype as u32,
                     alt_types as u32,
                     ph_stack.or(ph_heap.as_deref()),
                     page_options as u32,
-                    method_str,
+                    method_bit as u32,
                 )
                 .pack_jni()
         })
@@ -555,7 +553,7 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeMatc
     _class: JClass<'_>,
     handle: jlong,
     url: JString<'_>,
-    http_method: JString<'_>,
+    method_bit: jint,
 ) -> jlong {
     let default = MatchOutcome::NO_MATCH.pack_jni();
     jni_guard(default, || {
@@ -563,13 +561,13 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeMatc
             if url.is_null() {
                 return default;
             }
-            let mut method_buf = [0u8; 16];
-            let method_str = read_short_str(&mut env, &http_method, &mut method_buf).unwrap_or("GET");
             let Ok(url_jstr) = env.get_string(&url) else {
                 return default;
             };
             let url_cow: std::borrow::Cow<'_, str> = (&url_jstr).into();
-            eng.view().match_document(&url_cow, method_str).pack_jni()
+            eng.view()
+                .match_document_with_method(&url_cow, method_bit as u32)
+                .pack_jni()
         })
     })
 }
