@@ -330,9 +330,11 @@ class NativeFilterEngine private constructor(
                             'r' -> sb.append('\r')
                             't' -> sb.append('\t')
                             'u' -> if (pos + 4 <= s.length) {
-                                val hex = s.substring(pos, pos + 4)
-                                sb.append(hex.toInt(16).toChar())
+                                val code = s.substring(pos, pos + 4).toIntOrNull(16) ?: return null
+                                sb.append(code.toChar())
                                 pos += 4
+                            } else {
+                                return null
                             }
                             else -> sb.append(esc)
                         }

@@ -204,6 +204,11 @@ fn get_string_array(env: &mut JNIEnv<'_>, arr: &JObjectArray<'_>) -> Vec<String>
             } else {
                 out.push(String::new());
             }
+            // Explicitly delete each element's local ref so large arrays (>512 entries)
+            // cannot overflow ART's fixed JNI local-reference table on Android API 26–27.
+            if !jstr.is_null() {
+                let _ = env.delete_local_ref(jstr);
+            }
         }
     }
     out

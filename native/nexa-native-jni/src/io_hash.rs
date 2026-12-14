@@ -275,10 +275,16 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeVeri
         let Some(path_str) = get_string(&mut env, &path) else {
             return make_single_long_array(&env, VERIFY_ERR_IO);
         };
-        let Ok(n) = env.get_array_length(&starts) else {
+        let Ok(n_i32) = env.get_array_length(&starts) else {
             return make_single_long_array(&env, VERIFY_ERR_IO);
         };
-        let n = n.max(0) as usize;
+        let Ok(len_n) = env.get_array_length(&lengths) else {
+            return make_single_long_array(&env, VERIFY_ERR_IO);
+        };
+        if n_i32 < 0 || len_n != n_i32 || (n_i32 as usize) > MAX_VERIFY_SEGMENTS {
+            return make_single_long_array(&env, VERIFY_ERR_IO);
+        }
+        let n = n_i32 as usize;
         let mut start_vec = vec![0i64; n];
         let mut len_vec = vec![0i64; n];
         if n > 0

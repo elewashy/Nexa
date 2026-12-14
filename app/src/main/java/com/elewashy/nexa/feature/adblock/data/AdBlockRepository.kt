@@ -453,7 +453,10 @@ class AdBlockRepository @Inject constructor(
                 Log.i(TAG, "Native filter compilation cancelled for newer inputs")
                 true
             }
-            NativeFilterEngine.CompileOutcome.Failed -> false
+            NativeFilterEngine.CompileOutcome.Failed -> {
+                if (nativeSnapshotFile.isFile) nativeSnapshotFile.delete()
+                false
+            }
             is NativeFilterEngine.CompileOutcome.Success -> {
                 val proxy = try {
                     outcome.engine.activateAsSharedProxy()

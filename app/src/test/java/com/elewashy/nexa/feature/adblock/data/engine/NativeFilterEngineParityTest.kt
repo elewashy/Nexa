@@ -529,4 +529,69 @@ class NativeFilterEngineParityTest {
             }
         }
     }
+
+    @Test
+    fun `compileFiles handles 1200 custom rules without JNI local reference overflow`() {
+        assumeTrue("Host libnexa_native must be available", NexaNative.isAvailable)
+        val rules = List(1_200) { idx -> "||bulk-custom-$idx.ads.example^" }
+        val snap = File(tempFolder.root, "bulk_custom.rkyv")
+        val outcome = NativeFilterEngine.compileFiles(
+            lists = emptyList(),
+            customRules = rules,
+            trustCustomRules = false,
+            customSourceKey = "custom",
+            snapshotFile = snap,
+            snapshotKey = "bulk-1200",
+        )
+        assertTrue(outcome is NativeFilterEngine.CompileOutcome.Success)
+        (outcome as NativeFilterEngine.CompileOutcome.Success).engine.use { eng ->
+            assertEquals(1_200, eng.sourceRuleCounts["custom"])
+            val page = eng.pageContext("https://news.example/")
+            assertEquals(
+                MatchResult.Decision.BLOCK,
+                eng.matchRequest("https://bulk-custom-0.ads.example/a.js", RequestType.SCRIPT, page).decision,
+            )
+            assertEquals(
+                MatchResult.Decision.BLOCK,
+                eng.matchRequest("https://bulk-custom-1199.ads.example/a.js", RequestType.SCRIPT, page).decision,
+            )
+        }
+    }
+
+    @Test
+    fun `parseScriptletCallsJson handles malformed unicode escapes without throwing`() {
+        assertEquals(emptyList<ScriptletCall>(), NativeFilterEngine.parseScriptletCallsJson("""[["bad\uZZZZ",[]]]"""))
+        assertEquals(emptyList<ScriptletCall>(), NativeFilterEngine.parseScriptletCallsJson("""[["trunc\u12",[]]]"""))
+        val valid = NativeFilterEngine.parseScriptletCallsJson("""[["set-constant",["a\u0020b"]]]""")
+        assertEquals(1, valid.size)
+        assertEquals("set-constant", valid[0].name)
+        assertEquals(listOf("a b"), valid[0].args)
+    }
+
+    @Test
+    fun `verifyBlake3Segments rejects mismatched array lengths and oversized segment counts cleanly`() {
+        assumeTrue("Host libnexa_native must be available", NexaNative.isAvailable)
+        val tmp = tempFolder.newFile("seg.bin").apply { writeBytes(ByteArray(16)) }
+        val mismatched = NexaNative.verifyBlake3Segments(
+            path = tmp.absolutePath,
+            starts = longArrayOf(0L, 8L),
+            lengths = longArrayOf(8L),
+            expectedHexes = arrayOf("00", "00"),
+            keepHasherFlags = intArrayOf(0, 0),
+        )
+        assertNotNull(mismatched)
+        assertEquals(1, mismatched!!.size)
+        assertEquals(-3L, mismatched[0])
+
+        val oversized = NexaNative.verifyBlake3Segments(
+            path = tmp.absolutePath,
+            starts = LongArray(1025),
+            lengths = LongArray(1025),
+            expectedHexes = Array(1025) { "" },
+            keepHasherFlags = IntArray(1025),
+        )
+        assertNotNull(oversized)
+        assertEquals(1, oversized!!.size)
+        assertEquals(-3L, oversized[0])
+    }
 }
