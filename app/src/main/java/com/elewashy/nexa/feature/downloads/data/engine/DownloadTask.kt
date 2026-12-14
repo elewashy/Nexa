@@ -155,12 +155,17 @@ class DownloadTask(
             if (item.status == DownloadStatus.COMPLETED) return
             item.downloadedBytes = segments.sumOf { it.effectiveDownloadedBytes }.takeIf { segments.isNotEmpty() } ?: item.downloadedBytes
             item.downloadSpeedBytesPerSecond = 0
-            updateStatus(DownloadStatus.PAUSED)
+            item.status = DownloadStatus.PAUSED
+            onStatusChange(this, DownloadStatus.PAUSED)
         }
     }
 
     fun cancel(cleanupScope: CoroutineScope? = null): Job {
-        synchronized(stateLock) { stopped = true }
+        synchronized(stateLock) {
+            stopped = true
+            item.status = DownloadStatus.CANCELLED
+            onStatusChange(this, DownloadStatus.CANCELLED)
+        }
         job?.cancel()
         cancelCalls()
         val previous = job
@@ -170,7 +175,6 @@ class DownloadTask(
             closeAllSegmentHashers()
             path.delete()
         }
-        updateStatus(DownloadStatus.CANCELLED)
         return cleanup
     }
 
@@ -463,12 +467,16 @@ class DownloadTask(
             item.downloadSpeedBytesPerSecond = 0
             item.etaSeconds = 0
             segments.forEach(DownloadSegment::close)
-            updateStatus(DownloadStatus.COMPLETED)
+            item.status = DownloadStatus.COMPLETED
+            onStatusChange(this, DownloadStatus.COMPLETED)
         }
     }
 
     private fun updateStatus(status: DownloadStatus) {
-        item.status = status
-        onStatusChange(this, status)
+        synchronized(stateLock) {
+            if (stopped) return
+            item.status = status
+            onStatusChange(this, status)
+        }
     }
 }

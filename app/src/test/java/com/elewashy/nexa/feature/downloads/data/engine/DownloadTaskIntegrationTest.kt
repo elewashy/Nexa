@@ -305,4 +305,37 @@ class DownloadTaskIntegrationTest {
         assertEquals(DownloadStatus.FAILED, runTask(item, listOf(PersistedSegment(0, 99, 3, false))))
         assertArrayEquals(byteArrayOf(1, 2, 3), partial.readBytes())
     }
+
+    @Test fun `cancel during startup never lets status regress to DOWNLOADING`() = runBlocking {
+        val (server, _) = server(slow = true)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val client = OkHttpClient()
+            repeat(15) { attempt ->
+                val output = File(temp.newFolder(), "cancel_race_$attempt")
+                val item = DownloadItem(attempt.toLong() + 10L, "http://127.0.0.1:${server.address.port}/file", output.name, output.path)
+                val observedStatuses = java.util.Collections.synchronizedList(mutableListOf<DownloadStatus>())
+                val task = DownloadTask(
+                    item = item,
+                    client = client,
+                    onStatusChange = { _, status -> observedStatuses.add(status) },
+                )
+                task.start(scope)
+                delay((attempt % 5).toLong() * 5L)
+                task.cancel(scope).join()
+                assertEquals("Attempt $attempt must remain CANCELLED", DownloadStatus.CANCELLED, item.status)
+                val cancelIndex = observedStatuses.indexOf(DownloadStatus.CANCELLED)
+                assertTrue("CANCELLED callback must have fired", cancelIndex >= 0)
+                assertEquals(
+                    "No status transition may fire after CANCELLED (observed=$observedStatuses)",
+                    observedStatuses.lastIndex,
+                    cancelIndex,
+                )
+                assertFalse(File(output.path + ".part").exists())
+            }
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
 }
