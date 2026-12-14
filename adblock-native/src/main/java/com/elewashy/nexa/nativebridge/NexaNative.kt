@@ -27,6 +27,11 @@ object NexaNative {
     const val COMPILE_ERROR = -1L
     const val COMPILE_CANCELLED = -2L
 
+    /** Sentinel error codes returned in a 1-element array from [verifyBlake3Segments]. */
+    const val VERIFY_ERR_EOF = -1L
+    const val VERIFY_ERR_MISMATCH = -2L
+    const val VERIFY_ERR_IO = -3L
+
     private const val LIB_NAME = "nexa_native"
     private const val HOST_DIR_PROPERTY = "nexa.native.lib.dir"
 
@@ -129,6 +134,23 @@ object NexaNative {
 
     fun normalizeRule(input: String, allow: Boolean): String? = nativeNormalizeRule(input, allow)
 
+    fun blake3Create(): Long = nativeBlake3Create()
+
+    fun blake3UpdateDirect(handle: Long, buffer: java.nio.ByteBuffer, offset: Int, length: Int): Boolean =
+        nativeBlake3UpdateDirect(handle, buffer, offset, length)
+
+    fun blake3DigestHex(handle: Long): String? = nativeBlake3DigestHex(handle)
+
+    fun blake3Release(handle: Long) = nativeBlake3Release(handle)
+
+    fun verifyBlake3Segments(
+        path: String,
+        starts: LongArray,
+        lengths: LongArray,
+        expectedHexes: Array<String>,
+        keepHasherFlags: IntArray,
+    ): LongArray? = nativeVerifyBlake3Segments(path, starts, lengths, expectedHexes, keepHasherFlags)
+
     private fun tryLoad(): Boolean {
         val hostDir = System.getProperty(HOST_DIR_PROPERTY)?.takeIf(String::isNotBlank)
         if (hostDir != null) {
@@ -222,4 +244,20 @@ object NexaNative {
     @JvmStatic private external fun nativeStatsAndCounts(handle: Long): String
     @JvmStatic private external fun nativeClassifyRule(rule: String, trusted: Boolean): Int
     @JvmStatic private external fun nativeNormalizeRule(input: String, allow: Boolean): String?
+    @JvmStatic private external fun nativeBlake3Create(): Long
+    @JvmStatic private external fun nativeBlake3UpdateDirect(
+        handle: Long,
+        buffer: java.nio.ByteBuffer,
+        offset: Int,
+        length: Int,
+    ): Boolean
+    @JvmStatic private external fun nativeBlake3DigestHex(handle: Long): String?
+    @JvmStatic private external fun nativeBlake3Release(handle: Long)
+    @JvmStatic private external fun nativeVerifyBlake3Segments(
+        path: String,
+        starts: LongArray,
+        lengths: LongArray,
+        expectedHexes: Array<String>,
+        keepHasherFlags: IntArray,
+    ): LongArray?
 }

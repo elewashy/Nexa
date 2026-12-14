@@ -4,6 +4,7 @@ import com.elewashy.nexa.feature.downloads.data.persistence.PersistedSegment
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadStatus
 import com.elewashy.nexa.feature.downloads.domain.usecase.LinkRefreshResult
+import com.elewashy.nexa.nativebridge.NexaNative
 import kotlinx.coroutines.*
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -163,6 +164,7 @@ class DownloadTask(
         val path = partFile
         val cleanup = (cleanupScope ?: CoroutineScope(Dispatchers.IO)).launch(Dispatchers.IO) {
             previous?.join()
+            closeAllSegmentHashers()
             path.delete()
         }
         updateStatus(DownloadStatus.CANCELLED)
@@ -173,7 +175,13 @@ class DownloadTask(
         synchronized(stateLock) { stopped = true }
         job?.cancel()
         cancelCalls()
+        closeAllSegmentHashers()
         return job
+    }
+
+    private fun closeAllSegmentHashers() {
+        val current = synchronized(stateLock) { segments }
+        current.forEach(DownloadSegment::close)
     }
 
     private fun cancelCalls() = synchronized(calls) { calls.forEach(Call::cancel) }
@@ -194,6 +202,7 @@ class DownloadTask(
             coroutineContext.ensureActive()
             val canSplit = total >= 1024 * 1024 && item.metadata.validator != null && response.header("Accept-Ranges").equals("bytes", true)
             synchronized(stateLock) {
+                segments.forEach(DownloadSegment::close)
                 segments = SegmentPlan.createSingleSegment(total)
                 item.downloadedBytes = 0
             }
@@ -206,7 +215,11 @@ class DownloadTask(
             if (canSplit) {
                 val sampleSize = 256 * 1024L
                 val sample = DownloadSegment(0, 0, sampleSize - 1)
-                synchronized(stateLock) { segments = listOf(sample, DownloadSegment(1, sampleSize, total - 1)) }
+                val placeholder = DownloadSegment(1, sampleSize, total - 1)
+                synchronized(stateLock) {
+                    segments.forEach(DownloadSegment::close)
+                    segments = listOf(sample, placeholder)
+                }
                 val started = System.nanoTime()
                 worker(sample, output).download(response)
                 val elapsed = (System.nanoTime() - started).coerceAtLeast(1)
@@ -214,6 +227,7 @@ class DownloadTask(
                 val remainder = if (fast) SegmentPlan.createSingleSegment(total - sampleSize)
                     else SegmentPlan.createSegments(total - sampleSize)
                 synchronized(stateLock) {
+                    placeholder.close()
                     segments = listOf(sample) + remainder.mapIndexed { index, segment ->
                         DownloadSegment(index + 1, sampleSize + segment.startByte, sampleSize + segment.endByte)
                     }
@@ -240,7 +254,10 @@ class DownloadTask(
                 // overwriting all later ranges from that same representation without another GET.
                 val first = activeSegments.first()
                 val tail = DownloadSegment(first.id + 1, first.endByte + 1, total - 1)
-                synchronized(stateLock) { segments = segments.takeWhile { it.startByte <= first.startByte } + tail }
+                synchronized(stateLock) {
+                    segments.filter { it.startByte > first.startByte }.forEach(DownloadSegment::close)
+                    segments = segments.takeWhile { it.startByte <= first.startByte } + tail
+                }
                 worker(tail, output).download(response)
             }
             finalize(output)
@@ -281,9 +298,75 @@ class DownloadTask(
             return
         }
         val segmentMap = synchronized(stateLock) { segments.associateBy { it.startByte } }
+        val blake3States = ArrayList<PersistedSegment>()
+        val sha256States = ArrayList<PersistedSegment>()
+        for (state in toVerify) {
+            val expected = state.sha256
+                ?: throw UnsafeResumeException("Saved partial bytes have no integrity checkpoint")
+            if (SegmentHasher.isBlake3Checksum(expected)) {
+                blake3States.add(state)
+            } else {
+                sha256States.add(state)
+            }
+        }
+
+        if (blake3States.isNotEmpty()) {
+            if (!NexaNative.isAvailable) {
+                throw UnsafeResumeException("Native BLAKE3 verifier unavailable for saved checkpoint")
+            }
+            verifyBlake3SegmentsNative(blake3States, segmentMap)
+        }
+        if (sha256States.isNotEmpty()) {
+            verifySha256SegmentsKotlin(sha256States, segmentMap)
+        }
+        verifiedRestoredFile = true
+    }
+
+    private suspend fun verifyBlake3SegmentsNative(
+        states: List<PersistedSegment>,
+        segmentMap: Map<Long, DownloadSegment>,
+    ) {
+        coroutineContext.ensureActive()
+        val n = states.size
+        val starts = LongArray(n) { states[it].startByte }
+        val lengths = LongArray(n) { states[it].downloadedBytes }
+        val expectedHexes = Array(n) { SegmentHasher.stripBlake3Prefix(states[it].sha256!!) }
+        val keepFlags = IntArray(n) {
+            val seg = segmentMap.getValue(states[it].startByte)
+            if (seg.hasRemainingBytes) 1 else 0
+        }
+        val handles = withContext(Dispatchers.IO) {
+            NexaNative.verifyBlake3Segments(partFile.absolutePath, starts, lengths, expectedHexes, keepFlags)
+        } ?: throw IOException("Native segment verification failed")
+
+        if (handles.size == 1 && handles[0] < 0L) {
+            when (handles[0]) {
+                NexaNative.VERIFY_ERR_EOF -> throw java.io.EOFException("Saved partial file truncated")
+                NexaNative.VERIFY_ERR_MISMATCH ->
+                    throw UnsafeResumeException("Saved partial bytes failed integrity validation")
+                else -> throw IOException("Failed to read saved partial file during verification")
+            }
+        }
+        if (handles.size != n) {
+            handles.forEach { if (it > 0L) NexaNative.blake3Release(it) }
+            throw IOException("Unexpected native verification result size: ${handles.size}")
+        }
+        for (i in 0 until n) {
+            val h = handles[i]
+            if (h > 0L) {
+                segmentMap.getValue(states[i].startByte)
+                    .setRestoredHasher(NativeBlake3SegmentHasher.fromHandle(h))
+            }
+        }
+    }
+
+    private suspend fun verifySha256SegmentsKotlin(
+        states: List<PersistedSegment>,
+        segmentMap: Map<Long, DownloadSegment>,
+    ) {
         java.nio.channels.FileChannel.open(partFile.toPath(), java.nio.file.StandardOpenOption.READ).use { channel ->
             coroutineScope {
-                toVerify.map { state ->
+                states.map { state ->
                     async(Dispatchers.IO) {
                         val expected = state.sha256
                             ?: throw UnsafeResumeException("Saved partial bytes have no integrity checkpoint")
@@ -320,7 +403,6 @@ class DownloadTask(
                 }.awaitAll()
             }
         }
-        verifiedRestoredFile = true
     }
 
     private fun worker(segment: DownloadSegment, output: SegmentFileWriter) =
@@ -381,6 +463,7 @@ class DownloadTask(
             item.downloadedBytes = bytes
             item.downloadSpeedBytesPerSecond = 0
             item.etaSeconds = 0
+            segments.forEach(DownloadSegment::close)
             updateStatus(DownloadStatus.COMPLETED)
         }
     }

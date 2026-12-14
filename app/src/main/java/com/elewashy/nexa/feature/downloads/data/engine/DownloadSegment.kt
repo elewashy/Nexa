@@ -1,31 +1,39 @@
 package com.elewashy.nexa.feature.downloads.data.engine
 
-/** One worker owns each fixed byte interval. Per-segment digestLock avoids cross-worker SHA-256 contention. */
+import java.io.Closeable
+
+/** One worker owns each fixed byte interval. Per-segment digestLock avoids cross-worker contention. */
 data class DownloadSegment(
     val id: Int,
     val startByte: Long,
     @Volatile var endByte: Long,
     @Volatile var downloadedBytes: Long = 0,
     @Volatile var status: SegmentStatus = SegmentStatus.PENDING,
-) {
+) : Closeable {
     internal val digestLock = Any()
-    internal var digest: java.security.MessageDigest = java.security.MessageDigest.getInstance("SHA-256")
+    private var hasher: SegmentHasher = SegmentHasher.createDefault()
     private var checksumBytes = -1L
     private var cachedChecksum: String? = null
 
     internal fun updateDigestAndAdvance(buffer: java.nio.ByteBuffer, count: Int) {
         synchronized(digestLock) {
-            digest.update(buffer)
+            hasher.update(buffer)
             downloadedBytes += count
         }
     }
 
-    internal fun setRestoredDigest(restored: java.security.MessageDigest) {
+    internal fun setRestoredHasher(restored: SegmentHasher) {
         synchronized(digestLock) {
-            digest = restored
+            val previous = hasher
+            hasher = restored
+            if (previous !== restored) previous.close()
             checksumBytes = -1L
             cachedChecksum = null
         }
+    }
+
+    internal fun setRestoredDigest(restored: java.security.MessageDigest) {
+        setRestoredHasher(Sha256SegmentHasher(restored))
     }
 
     internal fun snapshotBytesAndChecksum(): Pair<Long, String?> = synchronized(digestLock) {
@@ -34,19 +42,21 @@ data class DownloadSegment(
 
     internal fun checksum(): String? = synchronized(digestLock) { checksumLocked() }
 
+    override fun close() {
+        synchronized(digestLock) {
+            // Preserve the last computed checksum before releasing native resources so
+            // post-completion snapshots stay consistent.
+            if (checksumBytes != downloadedBytes) {
+                cachedChecksum = hasher.checksum()
+                checksumBytes = downloadedBytes
+            }
+            hasher.close()
+        }
+    }
+
     private fun checksumLocked(): String? {
         if (checksumBytes == downloadedBytes) return cachedChecksum
-        cachedChecksum = runCatching {
-            val bytes = (digest.clone() as java.security.MessageDigest).digest()
-            val digits = "0123456789abcdef"
-            buildString(bytes.size * 2) {
-                bytes.forEach { byte ->
-                    val value = byte.toInt() and 255
-                    append(digits[value ushr 4])
-                    append(digits[value and 15])
-                }
-            }
-        }.getOrNull()
+        cachedChecksum = hasher.checksum()
         checksumBytes = downloadedBytes
         return cachedChecksum
     }

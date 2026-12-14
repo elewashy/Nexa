@@ -9,6 +9,8 @@
 //!   updated solely via atomic `.tmp` + `rename(2)`, validated by magic + version + key +
 //!   CRC32 + `rkyv` bytecheck before any archived reference is exposed.
 
+mod io_hash;
+
 use arc_swap::ArcSwap;
 use jni::objects::{JClass, JIntArray, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
