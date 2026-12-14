@@ -148,6 +148,14 @@ android {
         // instead of throwing "not mocked". Test-only; no production effect.
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
+        unitTests.all { test ->
+            val hostJniTask = project(":adblock-native").tasks.named("buildRustHostJni")
+            test.dependsOn(hostJniTask)
+            val hostDir = project(":adblock-native").layout.buildDirectory.dir("generated/hostJni")
+            test.jvmArgumentProviders.add(org.gradle.process.CommandLineArgumentProvider {
+                listOf("-Dnexa.native.lib.dir=${hostDir.get().asFile.absolutePath}")
+            })
+        }
     }
 
     androidResources {
@@ -216,6 +224,8 @@ java {
 }
 
 dependencies {
+    implementation(project(":adblock-native"))
+
     // Core library desugaring
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     
@@ -304,6 +314,12 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
+
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.kotlinx.coroutines)
 }
 
 if (generateLicenseMetadata) {

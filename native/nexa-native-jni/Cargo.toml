@@ -1,0 +1,30 @@
+[package]
+name = "nexa-native-jni"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "nexa_native"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+# Enables test/debug-only JNI exports (nativeDebugHandleCounts, nativeRegistrableDomain).
+# Enabled in debug/host test builds and excluded from production release APKs.
+diagnostics = []
+
+[dependencies]
+arc-swap = "1.7"
+jni = "0.21"
+memmap2 = "0.9"
+nexa-adblock-core = { path = "../nexa-adblock-core" }
+rkyv = { version = "0.8", features = ["bytecheck"] }
+
+# ARMv8-A (aarch64) mandates NEON SIMD; enabling `neon` accelerates BLAKE3 ~3-5x on Android arm64-v8a.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+blake3 = { version = "1.8", features = ["neon"] }
+
+[target.'cfg(not(target_arch = "aarch64"))'.dependencies]
+blake3 = "1.8"

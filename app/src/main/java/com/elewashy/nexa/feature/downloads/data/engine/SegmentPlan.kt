@@ -2,7 +2,7 @@ package com.elewashy.nexa.feature.downloads.data.engine
 
 /** Fixed disjoint ranges avoid per-buffer splitting locks and unbounded request churn. */
 object SegmentPlan {
-    fun createSegments(totalSize: Long): List<DownloadSegment> {
+    fun createSegments(totalSize: Long, startOffset: Long = 0L, startId: Int = 0): List<DownloadSegment> {
         require(totalSize > 0)
         val count = when {
             totalSize < 1024 * 1024 -> 1
@@ -12,11 +12,12 @@ object SegmentPlan {
         }
         val size = totalSize / count
         return List(count) { index ->
-            val start = index * size
-            DownloadSegment(index, start, if (index == count - 1) totalSize - 1 else start + size - 1)
+            val start = startOffset + index * size
+            val end = if (index == count - 1) startOffset + totalSize - 1 else start + size - 1
+            DownloadSegment(startId + index, start, end)
         }
     }
 
-    fun createSingleSegment(totalSize: Long): List<DownloadSegment> =
-        listOf(DownloadSegment(0, 0, if (totalSize >= 0) totalSize - 1 else Long.MAX_VALUE))
+    fun createSingleSegment(totalSize: Long, startOffset: Long = 0L, startId: Int = 0): List<DownloadSegment> =
+        listOf(DownloadSegment(startId, startOffset, if (totalSize >= 0) startOffset + totalSize - 1 else Long.MAX_VALUE))
 }

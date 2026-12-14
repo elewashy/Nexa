@@ -19,7 +19,7 @@ import com.elewashy.nexa.feature.adblock.data.SitePolicy
 import com.elewashy.nexa.feature.adblock.data.PopupHint
 import com.elewashy.nexa.feature.adblock.data.PopupHints
 import com.elewashy.nexa.feature.adblock.data.PopupPolicy
-import com.elewashy.nexa.feature.adblock.data.engine.FilterEngine
+import com.elewashy.nexa.feature.adblock.data.engine.ContentFilterEngine
 import com.elewashy.nexa.feature.adblock.data.engine.Hostnames
 import com.elewashy.nexa.feature.adblock.data.engine.MatchResult
 import com.elewashy.nexa.feature.adblock.data.engine.PageContext
@@ -87,14 +87,14 @@ class WebViewContentBlocker(
 ) {
     private class PageState(
         val url: String,
-        val engine: FilterEngine,
+        val engine: ContentFilterEngine,
         val context: PageContext,
         val policies: AdBlockPolicy,
         /** Switches of the top document's site; they cover every frame of the page. */
         val policy: SitePolicy,
     )
 
-    private class FrameState(val engine: FilterEngine, val context: PageContext)
+    private class FrameState(val engine: ContentFilterEngine, val context: PageContext)
 
     @Volatile
     private var page: PageState? = null
@@ -162,8 +162,8 @@ class WebViewContentBlocker(
      * `shouldInterceptRequest` hook. Returns a replacement response for
      * blocked / redirected requests, or null to let the request through.
      */
-    fun intercept(request: WebResourceRequest): WebResourceResponse? {
-        val url = request.url.toString()
+    fun intercept(request: WebResourceRequest, precomputedUrl: String? = null): WebResourceResponse? {
+        val url = precomputedUrl ?: request.url.toString()
         if (!url.startsWith("http")) return null
         val engine = repository.awaitEngine()
         val policies = policyStore.awaitCurrent()
@@ -190,16 +190,28 @@ class WebViewContentBlocker(
             }
         }
 
-        val headers = request.requestHeaders
-        val referer = headers.header("Referer")
+        var referer: String? = null
+        var accept: String? = null
+        var hasRange = false
+        var hasOrigin = false
+        var contentType: String? = null
+        for ((name, value) in request.requestHeaders) {
+            when {
+                referer == null && name.equals("Referer", ignoreCase = true) -> referer = value
+                accept == null && name.equals("Accept", ignoreCase = true) -> accept = value
+                !hasRange && name.equals("Range", ignoreCase = true) -> hasRange = true
+                !hasOrigin && name.equals("Origin", ignoreCase = true) -> hasOrigin = true
+                contentType == null && name.equals("Content-Type", ignoreCase = true) -> contentType = value
+            }
+        }
         val documentUrl = referer?.takeIf { it.startsWith("http") } ?: page?.url
         val type = RequestTypeResolver.resolve(
             url = url,
-            accept = headers.header("Accept"),
-            hasRange = headers.header("Range") != null,
+            accept = accept,
+            hasRange = hasRange,
             method = request.method,
-            hasOrigin = headers.header("Origin") != null,
-            contentType = headers.header("Content-Type"),
+            hasOrigin = hasOrigin,
+            contentType = contentType,
             sameOrigin = documentUrl?.let { hostOf(it) == request.url.host?.lowercase() },
         )
         val top = currentPage(engine, policies)
@@ -301,7 +313,7 @@ class WebViewContentBlocker(
 
     private fun updatePage(
         url: String,
-        engine: FilterEngine = repository.currentEngine(),
+        engine: ContentFilterEngine = repository.currentEngine(),
         policies: AdBlockPolicy = policyStore.current(),
     ): PageState {
         val current = page
@@ -316,18 +328,18 @@ class WebViewContentBlocker(
         return pageState(url, engine, policies).also { page = it }
     }
 
-    private fun pageState(url: String, engine: FilterEngine, policies: AdBlockPolicy): PageState =
+    private fun pageState(url: String, engine: ContentFilterEngine, policies: AdBlockPolicy): PageState =
         PageState(url, engine, engine.pageContext(url), policies, policies.forUrl(url))
 
     /** The top document's state, rebuilt when the engine or the switches changed since it loaded. */
-    private fun currentPage(engine: FilterEngine, policies: AdBlockPolicy): PageState? {
+    private fun currentPage(engine: ContentFilterEngine, policies: AdBlockPolicy): PageState? {
         val current = page ?: return null
         if (current.engine === engine && current.policies === policies) return current
         return pageState(current.url, engine, policies).also { page = it }
     }
 
     /** Context of the document that issued a subresource request. */
-    private fun contextFor(top: PageState?, referer: String?, engine: FilterEngine): PageContext? {
+    private fun contextFor(top: PageState?, referer: String?, engine: ContentFilterEngine): PageContext? {
         // Top-level `$document` allowlisting covers every frame of the page.
         if (top != null && top.context.isAllowlisted) return top.context
         if (referer.isNullOrEmpty() || !referer.startsWith("http")) return top?.context
@@ -412,8 +424,7 @@ class WebViewContentBlocker(
             val policy = policyStore.current().forUrl(top ?: frameUrl)
             if (!policy.filtering || !policy.cosmeticFiltering) return ""
             return try {
-                val list = tokens.split(' ').filter { it.length > 1 }.take(MAX_TOKENS_PER_CALL)
-                repository.currentEngine().genericCss(frameUrl, top, list)
+                repository.currentEngine().genericCssTokens(frameUrl, top, tokens, MAX_TOKENS_PER_CALL)
             } catch (e: RuntimeException) {
                 Log.e(TAG, "Generic CSS failed", e)
                 ""
@@ -435,8 +446,5 @@ class WebViewContentBlocker(
         private val EMPTY = ByteArray(0)
         private val CORS_HEADERS = mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-store")
         private const val EMPTY_PAYLOAD = "{\"css\":\"\",\"procedural\":[],\"generic\":false,\"scriptlets\":[]}"
-
-        private fun Map<String, String>.header(name: String): String? =
-            entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
     }
 }

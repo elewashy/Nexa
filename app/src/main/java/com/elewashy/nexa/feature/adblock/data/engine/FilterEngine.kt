@@ -5,12 +5,28 @@ import java.io.BufferedReader
 /** Outcome of evaluating a request against the network filters. */
 class MatchResult private constructor(
     val decision: Decision,
-    /** Deciding filter text (block, exception or redirect filter); null when nothing matched. */
-    val filterText: String?,
+    eagerFilterText: String?,
     /** Canonical redirect resource for [Decision.REDIRECT]. */
     val redirect: String?,
+    private val filterTextProvider: (() -> String?)? = null,
 ) {
     enum class Decision { NO_MATCH, ALLOW, BLOCK, REDIRECT }
+
+    @Volatile
+    private var resolvedFilterText: String? = eagerFilterText
+
+    @Volatile
+    private var filterTextResolved: Boolean = filterTextProvider == null
+
+    /** Deciding filter text (block, exception or redirect filter); null when nothing matched. */
+    val filterText: String?
+        get() {
+            if (!filterTextResolved) {
+                resolvedFilterText = filterTextProvider?.invoke()
+                filterTextResolved = true
+            }
+            return resolvedFilterText
+        }
 
     val shouldBlock: Boolean get() = decision == Decision.BLOCK || decision == Decision.REDIRECT
 
@@ -23,17 +39,42 @@ class MatchResult private constructor(
         internal fun allow(filter: NetworkFilter) = MatchResult(Decision.ALLOW, filter.text, null)
         internal fun block(text: String) = MatchResult(Decision.BLOCK, text, null)
         internal fun redirect(text: String, resource: String) = MatchResult(Decision.REDIRECT, text, resource)
+
+        internal fun native(
+            decision: Decision,
+            redirect: String?,
+            textProvider: (() -> String?)?,
+        ): MatchResult = MatchResult(decision, null, redirect, textProvider)
     }
 }
 
 /** Page-scoped state computed once per committed document. */
-class PageContext internal constructor(
+class PageContext private constructor(
     val host: String,
-    internal val hostContext: HostContext,
+    private val hostContextRef: HostContext?,
+    private val pageSuffixesRef: LongArray?,
     /** OR of [PageOption] bits from `@@…$document`, `$elemhide`, `$generichide`, … exceptions. */
     val pageOptions: Int,
 ) {
-    internal val pageSuffixes: LongArray = RequestKeys.suffixHashes(host, hostContext)
+    internal constructor(host: String, hostContext: HostContext, pageOptions: Int) : this(
+        host = host,
+        hostContextRef = hostContext,
+        pageSuffixesRef = RequestKeys.suffixHashes(host, hostContext),
+        pageOptions = pageOptions,
+    )
+
+    internal constructor(host: String, pageOptions: Int) : this(
+        host = host,
+        hostContextRef = null,
+        pageSuffixesRef = null,
+        pageOptions = pageOptions,
+    )
+
+    internal fun hostContext(resolver: RegistrableDomainResolver): HostContext =
+        hostContextRef ?: HostContext.of(host, resolver)
+
+    internal fun pageSuffixes(resolver: RegistrableDomainResolver): LongArray =
+        pageSuffixesRef ?: RequestKeys.suffixHashes(host, hostContext(resolver))
 
     val isAllowlisted: Boolean get() = pageOptions and PageOption.DISABLE_NETWORK != 0
 }
@@ -77,10 +118,10 @@ class FilterEngine internal constructor(
     internal val cspFilters: NetworkFilterIndex,
     internal val cspExceptions: NetworkFilterIndex,
     internal val cosmetics: CosmeticIndex,
-    val stats: FilterEngineStats,
+    override val stats: FilterEngineStats,
     /** Rules each source (filter list key, custom rules) added; duplicates of earlier sources are not counted. */
-    val sourceRuleCounts: Map<String, Int> = emptyMap(),
-) {
+    override val sourceRuleCounts: Map<String, Int> = emptyMap(),
+) : ContentFilterEngine {
 
     // ── Network ─────────────────────────────────────────────────────────
 
@@ -88,7 +129,7 @@ class FilterEngine internal constructor(
      * Builds the [PageContext] for a top-level document URL: the page host
      * plus the page-level exception options that apply to it.
      */
-    fun pageContext(pageUrl: String?): PageContext {
+    override fun pageContext(pageUrl: String?): PageContext {
         val host = pageUrl?.let(Hostnames::hostOf).orEmpty()
         val hostContext = HostContext.of(host, resolver)
         return PageContext(host, hostContext, if (pageUrl == null) 0 else pageOptions(pageUrl, hostContext))
@@ -108,21 +149,22 @@ class FilterEngine internal constructor(
      * request's most likely type; [alternativeTypes] are the other types it
      * may have (see [RequestTypeResolver]) and only widen exceptions.
      */
-    fun matchRequest(
+    override fun matchRequest(
         url: String,
         type: Int,
         page: PageContext?,
-        method: String = "GET",
-        alternativeTypes: Int = 0,
+        method: String,
+        alternativeTypes: Int,
     ): MatchResult {
         if (page != null && page.isAllowlisted) return MatchResult.PAGE_ALLOWLISTED
+        val pageHostCtx = page?.takeIf { it.host.isNotEmpty() }?.hostContext(resolver)
         val request = FilterRequest.create(
             url, type, page?.host, method, resolver,
-            pageContextOverride = page?.hostContext?.takeIf { page.host.isNotEmpty() },
+            pageContextOverride = pageHostCtx,
             alternativeTypes = alternativeTypes,
         ) ?: return MatchResult.NO_MATCH
         val genericBlockDisabled = page != null && page.pageOptions and PageOption.GENERICBLOCK != 0
-        val keys = RequestKeys(request, page?.takeIf { it.host.isNotEmpty() }?.pageSuffixes)
+        val keys = RequestKeys(request, page?.takeIf { it.host.isNotEmpty() }?.pageSuffixes(resolver))
         return evaluate(request, keys, genericBlockDisabled, strictDocument = false)
     }
 
@@ -132,14 +174,15 @@ class FilterEngine internal constructor(
      * blocking", as in uBO) unless a `$document` or pure-hostname exception
      * matches.
      */
-    fun matchDocument(url: String, method: String = "GET"): MatchResult {
+    override fun matchDocument(url: String, method: String): MatchResult {
         val page = pageContext(url)
         if (page.isAllowlisted) return MatchResult.PAGE_ALLOWLISTED
-        val request = FilterRequest.create(url, RequestType.DOCUMENT, page.host, method, resolver, page.hostContext)
+        val pageHostCtx = page.hostContext(resolver)
+        val request = FilterRequest.create(url, RequestType.DOCUMENT, page.host, method, resolver, pageHostCtx)
             ?: return MatchResult.NO_MATCH
         return evaluate(
             request,
-            RequestKeys(request, page.pageSuffixes),
+            RequestKeys(request, page.pageSuffixes(resolver)),
             page.pageOptions and PageOption.GENERICBLOCK != 0,
             strictDocument = true,
         )
@@ -150,11 +193,12 @@ class FilterEngine internal constructor(
      * (`@@…$popup`, `@@…$all`), independently of any blocking filter. Lets
      * unbreak lists override popup heuristics as well as filters.
      */
-    fun isPopupAllowlisted(url: String, opener: PageContext): Boolean {
+    override fun isPopupAllowlisted(url: String, opener: PageContext): Boolean {
         if (opener.isAllowlisted) return true
-        val request = FilterRequest.create(url, RequestType.POPUP, opener.host, "GET", resolver, opener.hostContext)
+        val openerCtx = opener.hostContext(resolver)
+        val request = FilterRequest.create(url, RequestType.POPUP, opener.host, "GET", resolver, openerCtx)
             ?: return false
-        return exceptions.find(request, RequestKeys(request, opener.pageSuffixes)) != null
+        return exceptions.find(request, RequestKeys(request, opener.pageSuffixes(resolver))) != null
     }
 
     /**
@@ -162,7 +206,7 @@ class FilterEngine internal constructor(
      * or identical host for IPs / public suffixes). False when either URL has
      * no network host.
      */
-    fun isSameSite(urlA: String, urlB: String): Boolean {
+    override fun isSameSite(urlA: String, urlB: String): Boolean {
         val hostA = Hostnames.hostOf(urlA) ?: return false
         val hostB = Hostnames.hostOf(urlB) ?: return false
         if (hostA == hostB) return true
@@ -177,9 +221,10 @@ class FilterEngine internal constructor(
      * filters (hostname-anchored or `to=`) apply, so site-wide `*$popup`
      * filters never swallow ordinary outbound link clicks.
      */
-    fun matchPopup(url: String, opener: PageContext, userGesture: Boolean): MatchResult {
+    override fun matchPopup(url: String, opener: PageContext, userGesture: Boolean): MatchResult {
         if (opener.isAllowlisted) return MatchResult.PAGE_ALLOWLISTED
-        val request = FilterRequest.create(url, RequestType.POPUP, opener.host, "GET", resolver, opener.hostContext)
+        val openerCtx = opener.hostContext(resolver)
+        val request = FilterRequest.create(url, RequestType.POPUP, opener.host, "GET", resolver, openerCtx)
             ?: return MatchResult.NO_MATCH
         if (!request.isThirdParty) return MatchResult.NO_MATCH
         val keys = RequestKeys(request)
@@ -275,11 +320,11 @@ class FilterEngine internal constructor(
      * nothing applies. `@@…$removeparam` cancels every filter,
      * `@@…$removeparam=x` only the identical one.
      */
-    fun removeParams(url: String): String? {
+    override fun removeParams(url: String): String? {
         if (removeParamFilters.size == 0 || url.indexOf('?') == -1) return null
         val page = pageContext(url)
         if (page.isAllowlisted) return null
-        val request = FilterRequest.create(url, RequestType.DOCUMENT, page.host, "GET", resolver, page.hostContext)
+        val request = FilterRequest.create(url, RequestType.DOCUMENT, page.host, "GET", resolver, page.hostContext(resolver))
             ?: return null
         val keys = RequestKeys(request)
         val specs = LinkedHashSet<String>()
@@ -334,7 +379,7 @@ class FilterEngine internal constructor(
      * filters to frames. With [cosmeticFiltering] off (a per-site switch)
      * only the `$csp` policies are returned: no CSS and no scriptlets.
      */
-    fun cosmeticPayload(frameUrl: String, topUrl: String?, cosmeticFiltering: Boolean = true): String {
+    override fun cosmeticPayload(frameUrl: String, topUrl: String?, cosmeticFiltering: Boolean): String {
         val options = effectiveOptions(frameUrl, topUrl)
         val host = Hostnames.hostOf(frameUrl).orEmpty()
         if (host.isEmpty()) return CosmeticIndex.EMPTY_PAYLOAD
@@ -358,7 +403,7 @@ class FilterEngine internal constructor(
     }
 
     /** CSS for low-generic selectors keyed by the given `.class` / `#id` tokens. */
-    fun genericCss(frameUrl: String, topUrl: String?, tokens: List<String>): String {
+    override fun genericCss(frameUrl: String, topUrl: String?, tokens: List<String>): String {
         val options = effectiveOptions(frameUrl, topUrl)
         if (options and (PageOption.DOCUMENT or PageOption.ELEMHIDE or PageOption.GENERICHIDE) != 0) return ""
         val host = Hostnames.hostOf(frameUrl).orEmpty()
@@ -372,7 +417,7 @@ class FilterEngine internal constructor(
     }
 
     /** Scriptlets to inject at document start for documents on [host]. */
-    fun scriptletsForHost(host: String): List<ScriptletCall> {
+    override fun scriptletsForHost(host: String): List<ScriptletCall> {
         if (host.isEmpty() || !cosmetics.hasScriptlets) return emptyList()
         val options = pageOptions("https://$host/", HostContext.of(host, resolver))
         if (options and SCRIPTLET_DISABLING_OPTIONS != 0) return emptyList()

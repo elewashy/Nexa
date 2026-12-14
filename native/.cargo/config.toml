@@ -1,0 +1,7 @@
+# Android 15+ (API 35+) requires 16 KB ELF LOAD segment alignment on 64-bit ABIs
+# when native libraries are packaged uncompressed (jniLibs.useLegacyPackaging = false).
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

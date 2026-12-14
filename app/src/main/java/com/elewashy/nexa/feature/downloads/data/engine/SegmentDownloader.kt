@@ -23,21 +23,23 @@ internal class SegmentDownloader(
     suspend fun download(initialResponse: Response? = null) {
         var first = initialResponse
         var attempt = 0
-        val buffer = ByteArray(64 * 1024)
+        // Direct buffer eliminates the extra JVM-heap-to-direct copy inside FileChannel.write
+        // and lets Conscrypt/BoringSSL hash directly from native memory.
+        val directBuffer = java.nio.ByteBuffer.allocateDirect(64 * 1024)
         while (true) {
             coroutineContext.ensureActive()
             try {
                 if (first != null) {
                     val response = first
                     first = null
-                    stream(response, buffer)
+                    stream(response, directBuffer)
                 } else {
-                    val offset = synchronized(stateLock) { segment.currentOffset }
+                    val offset = segment.currentOffset
                     if (offset > segment.endByte) break
                     if (item.metadata.validator == null) throw UnsafeResumeException("Cannot resume without a resource validator")
                     withDownloadResponse(client, DownloadHttp.request(item, offset, segment.endByte), calls) { response ->
                         DownloadHttp.validate(response, offset, segment.endByte, item.totalBytes, item.metadata.validator)
-                        stream(response, buffer)
+                        stream(response, directBuffer)
                     }
                 }
                 synchronized(stateLock) { segment.status = SegmentStatus.COMPLETED }
@@ -59,22 +61,24 @@ internal class SegmentDownloader(
         synchronized(stateLock) { segment.status = SegmentStatus.COMPLETED }
     }
 
-    private suspend fun stream(response: Response, buffer: ByteArray) {
+    private suspend fun stream(response: Response, directBuffer: java.nio.ByteBuffer) {
         DownloadHttp.checkStatus(response)
         DownloadHttp.checkEncoding(response)
         synchronized(stateLock) { segment.status = SegmentStatus.DOWNLOADING }
-        val stream = response.body.byteStream()
-        val diskBuffer = java.nio.ByteBuffer.wrap(buffer)
+        val source = response.body.source()
         while (true) {
             coroutineContext.ensureActive()
-            val remaining = synchronized(stateLock) { segment.remainingBytes }
+            val remaining = segment.remainingBytes
             if (segment.endByte != Long.MAX_VALUE && remaining == 0L) {
-                if (segment.endByte == item.totalBytes - 1 && stream.read() != -1) {
+                if (segment.endByte == item.totalBytes - 1 && !source.exhausted()) {
                     throw UnsafeResumeException("Response contains bytes beyond the expected file length")
                 }
                 return
             }
-            val count = stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            val maxRead = minOf(directBuffer.capacity().toLong(), remaining).toInt()
+            directBuffer.clear()
+            directBuffer.limit(maxRead)
+            val count = source.read(directBuffer)
             if (count < 0) {
                 if (segment.endByte != Long.MAX_VALUE) throw EOFException("Response ended before the requested range was complete")
                 synchronized(stateLock) {
@@ -86,15 +90,13 @@ internal class SegmentDownloader(
             if (count == 0) continue
             limiter.throttle(count)
             coroutineContext.ensureActive()
-            // Ranges never change while a worker runs, so disk I/O needs no task-wide lock.
-            val position = synchronized(stateLock) { segment.currentOffset }
-            diskBuffer.clear()
-            diskBuffer.limit(count)
-            writer.writeAt(position, diskBuffer)
-            synchronized(stateLock) {
-                segment.digest.update(buffer, 0, count)
-                segment.downloadedBytes += count
-            }
+            // Ranges never change while a worker runs, so disk I/O and per-segment hashing
+            // need no task-wide lock.
+            val position = segment.currentOffset
+            directBuffer.flip()
+            writer.writeAt(position, directBuffer)
+            directBuffer.rewind()
+            segment.updateDigestAndAdvance(directBuffer, count)
             onProgress(count.toLong())
         }
     }

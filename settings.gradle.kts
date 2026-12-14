@@ -25,4 +25,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Nexa"
-include(":app")
+include(":app", ":adblock-native")

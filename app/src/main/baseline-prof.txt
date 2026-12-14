@@ -22,8 +22,10 @@ HSPLcom/elewashy/nexa/feature/browser/domain/**;->**(**)**
 Lcom/elewashy/nexa/feature/browser/domain/**;
 
 # Tab workspace restore (read while the splash screen is held).
-HSPLcom/elewashy/nexa/feature/tabs/**;->**(**)**
-Lcom/elewashy/nexa/feature/tabs/**;
+HSPLcom/elewashy/nexa/feature/browser/data/tabs/**;->**(**)**
+Lcom/elewashy/nexa/feature/browser/data/tabs/**;
+HSPLcom/elewashy/nexa/feature/browser/domain/tabs/**;->**(**)**
+Lcom/elewashy/nexa/feature/browser/domain/tabs/**;
 
 # First-launch onboarding.
 HSPLcom/elewashy/nexa/feature/onboarding/**;->**(**)**

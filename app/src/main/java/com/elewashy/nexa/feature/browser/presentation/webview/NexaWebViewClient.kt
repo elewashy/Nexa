@@ -255,14 +255,18 @@ class NexaWebViewClient(
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         // Chromium invokes this callback on an IO thread. Never read or mutate `view` here;
         // WebView methods are UI-thread-confined and newer WebView builds fail fast on misuse.
-        downloadRequests.record(request)
-        return try {
-            contentBlocker.intercept(request)
+        val url = request.url.toString()
+        val blocked = try {
+            contentBlocker.intercept(request, url)
         } catch (e: RuntimeException) {
             // Filtering must never break page loads.
-            Log.e(TAG, "Content blocking failed for ${request.url}", e)
+            Log.e(TAG, "Content blocking failed for $url", e)
             null
         }
+        if (blocked == null) {
+            downloadRequests.record(request, url)
+        }
+        return blocked
     }
 
     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
