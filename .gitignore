@@ -21,6 +21,8 @@ references/
 # Build outputs
 build/
 app/build/
+adblock-native/build/
+native/target/
 captures/
 .externalNativeBuild/
 .cxx/

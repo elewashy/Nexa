@@ -29,6 +29,17 @@ runs:
         if [[ ! -x "$ANDROID_HOME/platform-tools/adb" ]]; then
           android sdk install platform-tools
         fi
+        if [[ ! -d "$ANDROID_HOME/ndk/27.3.13750724" ]]; then
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.3.13750724"
+        fi
+
+    - name: Set up Rust Android toolchain
+      shell: bash
+      run: |
+        rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+        if ! command -v cargo-ndk >/dev/null 2>&1; then
+          cargo install cargo-ndk --locked
+        fi
 
     - name: Set up Gradle
       uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
