@@ -87,6 +87,9 @@ abstract class BuildRustAndroidJniLibsTask : DefaultTask() {
     @get:Input
     abstract val enableDiagnostics: Property<Boolean>
 
+    @get:Input
+    abstract val cargoTargetDir: Property<String>
+
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
@@ -126,6 +129,7 @@ abstract class BuildRustAndroidJniLibsTask : DefaultTask() {
             workingDir = workspaceDir
             commandLine(args)
             environment("ANDROID_NDK_HOME", ndk)
+            environment("CARGO_TARGET_DIR", cargoTargetDir.get())
             if (cargoDir != null) {
                 val currentPath = System.getenv("PATH").orEmpty()
                 environment("PATH", "$cargoDir${File.pathSeparator}$currentPath")
@@ -204,6 +208,7 @@ abstract class BuildRustHostJniTask : DefaultTask() {
                 "-p", "nexa-native-jni",
                 "--features", "diagnostics",
             )
+            environment("CARGO_TARGET_DIR", targetDir.get())
             if (cargoDir != null) {
                 val currentPath = System.getenv("PATH").orEmpty()
                 environment("PATH", "$cargoDir${File.pathSeparator}$currentPath")
@@ -227,7 +232,7 @@ val rustSourceFiles = fileTree(nativeWorkspaceDir) {
 val buildRustHostJni = tasks.register<BuildRustHostJniTask>("buildRustHostJni") {
     rustSources.from(rustSourceFiles)
     manifestPath.set(File(nativeWorkspaceDir, "Cargo.toml").absolutePath)
-    targetDir.set(File(nativeWorkspaceDir, "target").absolutePath)
+    targetDir.set(File(nativeWorkspaceDir, "target/host").absolutePath)
     disabled.set(disableNativeBuild)
     outputDir.set(layout.buildDirectory.dir("generated/hostJni"))
 }
@@ -274,6 +279,7 @@ androidComponents {
             disabled.set(disableNativeBuild)
             stripForRelease.set(variant.buildType == "release")
             enableDiagnostics.set(variant.buildType != "release")
+            cargoTargetDir.set(File(nativeWorkspaceDir, "target/android-${variant.name}").absolutePath)
             outputDir.set(layout.buildDirectory.dir("generated/jniLibs/${variant.name}"))
             symbolsDir.set(layout.buildDirectory.dir("outputs/native-symbols/${variant.name}"))
         }
