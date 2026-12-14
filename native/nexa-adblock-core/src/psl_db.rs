@@ -176,7 +176,7 @@ fn compute_registrable_offset(host: &str) -> Option<usize> {
 
     // 3. Exception rule (`!rule` cancels wildcard; exception itself is the registrable domain).
     if wildcard_labels > 0 {
-        for i in 0..n {
+        for i in 0..(n - 1) {
             if contains_rule(exceptions, false, &labels[i..]) {
                 return Some(offsets[i]);
             }
@@ -252,11 +252,21 @@ mod tests {
         assert_eq!(registrable_domain("co.uk"), None);
         assert_eq!(registrable_domain("user.github.io"), Some("user.github.io"));
         assert_eq!(registrable_domain("github.io"), None);
-        // Wildcard `*.ck` + exception `!www.ck`
+        // Wildcard `*.ck` + exception `!www.ck`, and `*.kobe.jp` + `!city.kobe.jp`
         assert_eq!(registrable_domain("a.b.ck"), Some("a.b.ck"));
         assert_eq!(registrable_domain("b.ck"), None);
         assert_eq!(registrable_domain("www.ck"), Some("www.ck"));
         assert_eq!(registrable_domain("sub.www.ck"), Some("www.ck"));
+        assert_eq!(registrable_domain("city.kobe.jp"), Some("city.kobe.jp"));
+        assert_eq!(registrable_domain("a.city.kobe.jp"), Some("city.kobe.jp"));
+        assert_eq!(registrable_domain("b.kobe.jp"), None);
+        assert_eq!(registrable_domain("a.b.kobe.jp"), Some("a.b.kobe.jp"));
+        // IDN punycode public suffixes (`andøy.no` -> `xn--andy-ira.no`, `.рф` -> `xn--p1ai`)
+        assert_eq!(registrable_domain("xn--andy-ira.no"), None);
+        assert_eq!(registrable_domain("foo.xn--andy-ira.no"), Some("foo.xn--andy-ira.no"));
+        assert_eq!(registrable_domain("sub.foo.xn--andy-ira.no"), Some("foo.xn--andy-ira.no"));
+        assert_eq!(registrable_domain("xn--p1ai"), None);
+        assert_eq!(registrable_domain("sub.site.xn--p1ai"), Some("site.xn--p1ai"));
         // Unlisted private/test TLDs via implicit `*`
         assert_eq!(registrable_domain("sub.ads.example"), Some("ads.example"));
         assert_eq!(registrable_domain("localhost"), None);

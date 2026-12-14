@@ -33,6 +33,10 @@ static NEXT_HASHER_HANDLE: AtomicI64 = AtomicI64::new(1);
 static HASHERS: LazyLock<RwLock<HashMap<i64, Arc<Mutex<blake3::Hasher>>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
+pub fn active_hasher_count() -> i64 {
+    HASHERS.read().map(|m| m.len() as i64).unwrap_or(-1)
+}
+
 fn register_hasher(hasher: blake3::Hasher) -> jlong {
     let handle = NEXT_HASHER_HANDLE.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut map) = HASHERS.write() {

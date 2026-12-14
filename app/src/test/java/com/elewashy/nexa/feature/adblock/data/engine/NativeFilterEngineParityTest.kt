@@ -482,4 +482,51 @@ class NativeFilterEngineParityTest {
             NexaNative.releaseCancelToken(token)
         }
     }
+
+    @Test
+    fun `native Public Suffix List resolves exceptions, wildcards, IDNs, and edge cases accurately`() {
+        assumeTrue("Host libnexa_native must be available", NexaNative.isAvailable)
+        val cases = listOf(
+            "com" to null,
+            "example.com" to "example.com",
+            "www.example.com" to "example.com",
+            "co.uk" to null,
+            "news.bbc.co.uk" to "bbc.co.uk",
+            "github.io" to null,
+            "sub.nexa.github.io" to "nexa.github.io",
+            // All 8 Mozilla PSL exceptions + wildcard siblings
+            "foo.ck" to null,
+            "a.foo.ck" to "a.foo.ck",
+            "www.ck" to "www.ck",
+            "sub.www.ck" to "www.ck",
+            "ward.kobe.jp" to null,
+            "a.ward.kobe.jp" to "a.ward.kobe.jp",
+            "city.kobe.jp" to "city.kobe.jp",
+            "a.city.kobe.jp" to "city.kobe.jp",
+            "city.kawasaki.jp" to "city.kawasaki.jp",
+            "city.kitakyushu.jp" to "city.kitakyushu.jp",
+            "city.nagoya.jp" to "city.nagoya.jp",
+            "city.sapporo.jp" to "city.sapporo.jp",
+            "city.sendai.jp" to "city.sendai.jp",
+            "city.yokohama.jp" to "city.yokohama.jp",
+            // IDN punycode public suffixes
+            "xn--andy-ira.no" to null,
+            "sub.foo.xn--andy-ira.no" to "foo.xn--andy-ira.no",
+            "xn--p1ai" to null,
+            "www.site.xn--p1ai" to "site.xn--p1ai",
+            "xn--fiqs8s" to null,
+            "sub.site.xn--fiqs8s" to "site.xn--fiqs8s",
+            // Edge cases
+            "localhost" to null,
+            "" to null,
+            "127.0.0.1" to null,
+            "[::1]" to null,
+            "sub.ads.example" to "ads.example",
+        )
+        repeat(2) { pass ->
+            for ((host, expected) in cases) {
+                assertEquals("PSL mismatch (pass=$pass) for '$host'", expected, NexaNative.registrableDomain(host))
+            }
+        }
+    }
 }

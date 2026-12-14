@@ -883,3 +883,45 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeNorm
         }
     })
 }
+
+/// Resolves the registrable domain (eTLD+1) using the embedded Mozilla PSL table.
+#[no_mangle]
+pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeRegistrableDomain(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    host: JString<'_>,
+) -> jstring {
+    jni_guard(std::ptr::null_mut(), || {
+        let Some(h) = get_string(&mut env, &host) else {
+            return std::ptr::null_mut();
+        };
+        let lower = h.to_ascii_lowercase();
+        match nexa_adblock_core::hash::registrable_domain(&lower) {
+            Some(reg) => new_jstring(&env, reg),
+            None => std::ptr::null_mut(),
+        }
+    })
+}
+
+/// Diagnostic handle table sizes `[standalone_engines, cancel_tokens, blake3_hashers]` for leak verification.
+#[no_mangle]
+pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeDebugHandleCounts(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) -> jni::sys::jlongArray {
+    jni_guard(std::ptr::null_mut(), || {
+        let engines = ENGINES.read().map(|m| m.len() as i64).unwrap_or(-1);
+        let tokens = CANCEL_TOKENS.read().map(|m| m.len() as i64).unwrap_or(-1);
+        let hashers = io_hash::active_hasher_count();
+        let Ok(arr) = env.new_long_array(3) else {
+            return std::ptr::null_mut();
+        };
+        if env
+            .set_long_array_region(&arr, 0, &[engines, tokens, hashers])
+            .is_err()
+        {
+            return std::ptr::null_mut();
+        }
+        arr.into_raw()
+    })
+}

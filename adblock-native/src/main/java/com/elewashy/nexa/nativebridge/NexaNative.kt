@@ -165,6 +165,11 @@ object NexaNative {
         keepHasherFlags: IntArray,
     ): LongArray? = nativeVerifyBlake3Segments(path, starts, lengths, expectedHexes, keepHasherFlags)
 
+    fun registrableDomain(host: String): String? = nativeRegistrableDomain(host)
+
+    /** Returns `[standaloneEngines, cancelTokens, blake3Hashers]` currently held in native tables. */
+    fun debugHandleCounts(): LongArray = nativeDebugHandleCounts() ?: longArrayOf(-1, -1, -1)
+
     private fun tryLoad(): Boolean {
         val hostDir = System.getProperty(HOST_DIR_PROPERTY)?.takeIf(String::isNotBlank)
         if (hostDir != null) {
@@ -274,4 +279,6 @@ object NexaNative {
         expectedHexes: Array<String>,
         keepHasherFlags: IntArray,
     ): LongArray?
+    @JvmStatic private external fun nativeRegistrableDomain(host: String): String?
+    @JvmStatic private external fun nativeDebugHandleCounts(): LongArray?
 }
