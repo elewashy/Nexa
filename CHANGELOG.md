@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
-## [1.5.0] - 2026-12-12
+## [1.5.0] - 2026-12-14
 
 ### Added
 
@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - **Browser:** The navigation rail on medium and expanded windows is gone; those windows use the tab strip instead, and the status bar above the chrome is painted in the same color as the chrome.
 - **Browser:** All browser chrome surfaces now share one set of primitives (palette, dimensions, action buttons, overflow menu, address field) instead of duplicating them per layout.
 - **Performance & Architecture:** Faster cold startup (lazy HTTP clients, background asset warming, and deferred disk/IPC setup), lower memory usage across WebViews, favicons, downloads, and ad blocking, and smoother scrolling and gestures across the browser, filter lists, downloads, and history screens.
+- **Native Rust Core:** Migrated the AdBlock filter engine (zero-copy `mmap` `rkyv` snapshots, wait-free `ArcSwap` reloads, compact Mozilla PSL table) and parallel download resume verification (NEON-accelerated BLAKE3 with backward-compatible SHA-256 fallback) to a 16 KB page-aligned Rust native library with automatic pure-Kotlin fallback.
 
 ### Fixed
 
@@ -31,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - **Browser:** Fixed dropped keystrokes while typing quickly in the omnibox, history title overwrites on reload/SPA navigation, stale bookmark icon state when switching between tabs on the same URL, private-tab context-menu downloads using normal-profile cookies, inline image saving, and premature tab/thumbnail eviction when switching apps.
 - **History:** Deleting or undoing an entry no longer resets the list scroll position to the top.
 - **Media & Updates:** Fixed media quality selection locking after permission denial or jumping off the Images tab while file sizes load, improved download/update resume and checksum validation, and prevented update cancellation races.
+- **Reliability:** Fixed a startup initialization-order crash in theme preferences, a download cancellation/pause status race condition, and native segment hasher lifecycle leaks during multi-segment download planning.
 
 ## [1.4.3] - 2026-11-29
 
