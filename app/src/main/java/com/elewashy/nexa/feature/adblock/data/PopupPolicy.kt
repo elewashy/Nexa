@@ -1,6 +1,6 @@
 package com.elewashy.nexa.feature.adblock.data
 
-import com.elewashy.nexa.feature.adblock.data.engine.FilterEngine
+import com.elewashy.nexa.feature.adblock.data.engine.ContentFilterEngine
 import com.elewashy.nexa.feature.adblock.data.engine.Hostnames
 import com.elewashy.nexa.feature.adblock.data.engine.MatchResult
 
@@ -105,7 +105,7 @@ object PopupPolicy {
      *   hostname filters then do not apply to it (popup filters of the opener still do).
      */
     fun decide(
-        engine: FilterEngine,
+        engine: ContentFilterEngine,
         topUrl: String?,
         target: String,
         hint: PopupHint?,

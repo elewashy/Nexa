@@ -1,6 +1,7 @@
 package com.elewashy.nexa.feature.adblock.data.engine
 
 import com.elewashy.nexa.feature.adblock.domain.model.RuleKind
+import com.elewashy.nexa.nativebridge.NexaNative
 
 /**
  * Single-rule helpers for the custom rules editor: classification with the
@@ -14,6 +15,14 @@ object FilterRuleSyntax {
 
     /** What [rule] does once compiled; [trusted] = trusted-only scriptlets allowed. */
     fun classify(rule: String, trusted: Boolean): RuleKind {
+        if (NexaNative.isAvailable) {
+            val code = NexaNative.classifyRule(rule, trusted)
+            return RULE_KINDS.getOrElse(code) { RuleKind.Unsupported }
+        }
+        return classifyKotlin(rule, trusted)
+    }
+
+    internal fun classifyKotlin(rule: String, trusted: Boolean): RuleKind {
         val line = rule.trim()
         if (line.isEmpty() || line.length > MAX_RULE_LENGTH) return RuleKind.Unsupported
         val first = line[0]
@@ -72,6 +81,13 @@ object FilterRuleSyntax {
      * returned trimmed. Returns null for blank input.
      */
     fun normalize(input: String, intent: Intent): String? {
+        if (NexaNative.isAvailable) {
+            return NexaNative.normalizeRule(input, intent == Intent.Allow)
+        }
+        return normalizeKotlin(input, intent)
+    }
+
+    internal fun normalizeKotlin(input: String, intent: Intent): String? {
         var rule = input.trim()
         if (rule.isEmpty()) return null
         if (rule.startsWith('!')) return rule
@@ -117,4 +133,5 @@ object FilterRuleSyntax {
         "##" to "#@#",
     )
     private val COSMETIC_EXCEPTIONS = listOf("#@#", "#@?#", "#@$#", "#@%#")
+    private val RULE_KINDS: Array<RuleKind> = RuleKind.entries.toTypedArray()
 }

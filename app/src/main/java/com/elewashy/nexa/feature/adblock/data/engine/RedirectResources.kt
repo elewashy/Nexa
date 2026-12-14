@@ -111,6 +111,16 @@ object RedirectResources {
     /** `redirect-rule=none`: a priority marker that cancels lower-priority redirects (plain block). */
     const val NONE = "none"
 
+    /**
+     * Ordered canonical redirect names matching `nexa_adblock_core::types::redirect_resources::CANONICAL`.
+     * Preserves `MIME_TYPES` insertion order (0-based indices are packed into native `jlong` match results).
+     */
+    val CANONICAL_NAMES: Array<String> = MIME_TYPES.keys.toTypedArray()
+
+    /** Resolves a packed native redirect resource id, or null if out of bounds. */
+    fun canonicalById(id: Int): String? =
+        if (id in CANONICAL_NAMES.indices) CANONICAL_NAMES[id] else null
+
     fun canonicalName(name: String): String? {
         if (name in MIME_TYPES || name == NONE) return name
         return ALIASES[name]

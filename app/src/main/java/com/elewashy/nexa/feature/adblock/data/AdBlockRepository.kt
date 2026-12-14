@@ -12,8 +12,11 @@ import com.elewashy.nexa.core.notifications.postNotification
 import com.elewashy.nexa.core.notifications.NotificationChannels
 import com.elewashy.nexa.core.storage.AppPreferences
 import com.elewashy.nexa.feature.adblock.data.engine.CachingRegistrableDomainResolver
+import com.elewashy.nexa.feature.adblock.data.engine.ContentFilterEngine
 import com.elewashy.nexa.feature.adblock.data.engine.FilterEngine
 import com.elewashy.nexa.feature.adblock.data.engine.FilterEngineSnapshot
+import com.elewashy.nexa.feature.adblock.data.engine.NativeFilterEngine
+import com.elewashy.nexa.nativebridge.NexaNative
 import com.elewashy.nexa.feature.adblock.data.lists.BuiltInFilterList
 import com.elewashy.nexa.feature.adblock.data.lists.FilterListSource
 import com.elewashy.nexa.feature.adblock.data.lists.ImportedFilterList
@@ -52,6 +55,7 @@ import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -119,11 +123,14 @@ class AdBlockRepository @Inject constructor(
     private val resolver = CachingRegistrableDomainResolver(PublicSuffixDomainResolver)
 
     @Volatile
-    private var engine: FilterEngine = FilterEngine.empty(resolver)
+    private var engine: ContentFilterEngine = FilterEngine.empty(resolver)
 
     /** Signature of the inputs compiled into [engine]. */
     @Volatile
     private var compiledSignature: String? = null
+
+    /** Active native compile cancel token (`0` when no native compile is in flight). */
+    private val activeCompileToken = AtomicLong(0L)
 
     /** Rule counts per source of the active engine; drives the per-list rule counts. */
     private val sourceRuleCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
@@ -139,6 +146,7 @@ class AdBlockRepository @Inject constructor(
     @Volatile private var updating = false
 
     private val snapshotFile: File by lazy { File(context.noBackupFilesDir, SNAPSHOT_PATH) }
+    private val nativeSnapshotFile: File by lazy { File(context.noBackupFilesDir, NATIVE_SNAPSHOT_PATH) }
 
     /** Changes with every install/update, so a new build never restores an engine compiled by an older one. */
     private val buildId: String by lazy {
@@ -220,22 +228,33 @@ class AdBlockRepository @Inject constructor(
     @OptIn(FlowPreview::class)
     private suspend fun observeInputs() {
         try {
-            inputs.debounce(RECOMPILE_DEBOUNCE_MS).collect { compileIfChanged(it) }
+            inputs.debounce(RECOMPILE_DEBOUNCE_MS).collect { latest ->
+                cancelActiveNativeCompile()
+                compileIfChanged(latest)
+            }
         } catch (e: CancellationException) {
+            cancelActiveNativeCompile()
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Filter inputs unavailable; keeping the current engine", e)
         }
     }
 
+    private fun cancelActiveNativeCompile() {
+        val token = activeCompileToken.get()
+        if (token > 0L && NexaNative.isAvailable) {
+            NexaNative.cancelToken(token)
+        }
+    }
+
     /** The active engine, without waiting. Safe from any thread. */
-    fun currentEngine(): FilterEngine = engine
+    fun currentEngine(): ContentFilterEngine = engine
 
     /**
      * The active engine, waiting (bounded) for the startup compile. Call only
      * from background threads such as WebView's `shouldInterceptRequest`.
      */
-    fun awaitEngine(): FilterEngine {
+    fun awaitEngine(): ContentFilterEngine {
         if (initialLoad.count > 0L) {
             try {
                 initialLoad.await(INITIAL_LOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -323,8 +342,14 @@ class AdBlockRepository @Inject constructor(
      */
     private fun compileIfChanged(inputs: EngineInputs) {
         if (!inputs.enabled) {
+            cancelActiveNativeCompile()
             if (compiledSignature != DISABLED_SIGNATURE) {
-                engine = FilterEngine.empty(resolver)
+                engine = if (NexaNative.isAvailable) {
+                    runCatching { NativeFilterEngine.resetActiveToEmpty() }
+                        .getOrElse { FilterEngine.empty(resolver) }
+                } else {
+                    FilterEngine.empty(resolver)
+                }
                 compiledSignature = DISABLED_SIGNATURE
                 sourceRuleCounts.value = emptyMap()
                 _status.update { AdBlockStatus(phase = it.phase) }
@@ -351,6 +376,102 @@ class AdBlockRepository @Inject constructor(
 
     private fun compile(inputs: EngineInputs, signature: String) {
         val snapshotKey = if (buildId.isEmpty()) null else "$buildId|$signature"
+        if (NexaNative.isAvailable) {
+            if (compileNative(inputs, signature, snapshotKey)) return
+            Log.w(TAG, "Native AdBlock engine failed; falling back to Kotlin engine")
+        }
+        compileKotlin(inputs, signature, snapshotKey)
+    }
+
+    /**
+     * Restores or compiles the Rust `mmap`-backed engine. Returns true when handled (including
+     * cooperative cancellation), or false to fall back to [compileKotlin].
+     */
+    private fun compileNative(inputs: EngineInputs, signature: String, snapshotKey: String?): Boolean {
+        if (snapshotKey != null && nativeSnapshotFile.isFile) {
+            val restoreStart = System.nanoTime()
+            val restored = runCatching { NativeFilterEngine.openSnapshot(nativeSnapshotFile, snapshotKey) }
+                .onFailure { Log.w(TAG, "Unreadable native engine snapshot; recompiling", it) }
+                .getOrNull()
+            if (restored != null) {
+                val proxy = runCatching { restored.activateAsSharedProxy() }
+                    .onFailure {
+                        restored.close()
+                        Log.e(TAG, "Failed to activate restored native engine", it)
+                    }
+                    .getOrNull()
+                if (proxy != null) {
+                    publish(proxy, signature, inputs)
+                    Log.i(
+                        TAG,
+                        "Mapped native engine snapshot (${nativeSnapshotFile.length() / 1024} KB) " +
+                            "in ${(System.nanoTime() - restoreStart) / 1_000_000} ms: ${proxy.stats}",
+                    )
+                    if (snapshotFile.isFile) snapshotFile.delete()
+                    return true
+                }
+            } else {
+                Log.i(TAG, "Native engine snapshot is stale or invalid; recompiling")
+            }
+        }
+
+        val start = System.nanoTime()
+        val listInputs = inputs.lists.mapNotNull { source ->
+            if (!resourceRepository.hasCache(source)) return@mapNotNull null
+            NativeFilterEngine.ListFileInput(
+                path = resourceRepository.fileFor(source).absolutePath,
+                trusted = source.trusted,
+                sourceKey = source.key,
+            )
+        }
+        val token = NexaNative.createCancelToken()
+        activeCompileToken.set(token)
+        val outcome = try {
+            NativeFilterEngine.compileFiles(
+                lists = listInputs,
+                customRules = inputs.customRules,
+                trustCustomRules = inputs.trustCustomRules,
+                customSourceKey = if (inputs.customRules.isNotEmpty()) CUSTOM_RULES_KEY else null,
+                snapshotFile = if (snapshotKey != null) nativeSnapshotFile else null,
+                snapshotKey = snapshotKey,
+                cancelToken = token,
+            )
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Native filter compilation threw", e)
+            NativeFilterEngine.CompileOutcome.Failed
+        } finally {
+            activeCompileToken.compareAndSet(token, 0L)
+            if (token > 0L) NexaNative.releaseCancelToken(token)
+        }
+
+        return when (outcome) {
+            NativeFilterEngine.CompileOutcome.Cancelled -> {
+                Log.i(TAG, "Native filter compilation cancelled for newer inputs")
+                true
+            }
+            NativeFilterEngine.CompileOutcome.Failed -> false
+            is NativeFilterEngine.CompileOutcome.Success -> {
+                val proxy = try {
+                    outcome.engine.activateAsSharedProxy()
+                } catch (e: RuntimeException) {
+                    outcome.engine.close()
+                    Log.e(TAG, "Failed to activate compiled native engine", e)
+                    return false
+                }
+                publish(proxy, signature, inputs)
+                val sizeKb = if (nativeSnapshotFile.isFile) nativeSnapshotFile.length() / 1024 else 0L
+                Log.i(
+                    TAG,
+                    "Compiled ${listInputs.size} lists natively (${sizeKb} KB snapshot) " +
+                        "in ${(System.nanoTime() - start) / 1_000_000} ms: ${proxy.stats}",
+                )
+                if (snapshotFile.isFile) snapshotFile.delete()
+                true
+            }
+        }
+    }
+
+    private fun compileKotlin(inputs: EngineInputs, signature: String, snapshotKey: String?) {
         if (snapshotKey != null) {
             restoreSnapshot(snapshotKey)?.let { restored ->
                 publish(restored, signature, inputs)
@@ -390,7 +511,7 @@ class AdBlockRepository @Inject constructor(
         if (snapshotKey != null) saveSnapshot(compiled, snapshotKey)
     }
 
-    private fun publish(compiled: FilterEngine, signature: String, inputs: EngineInputs) {
+    private fun publish(compiled: ContentFilterEngine, signature: String, inputs: EngineInputs) {
         engine = compiled
         compiledSignature = signature
         sourceRuleCounts.value = compiled.sourceRuleCounts
@@ -503,6 +624,7 @@ class AdBlockRepository @Inject constructor(
         private const val HTML_SNIFF_BYTES = 512
         private const val TITLE_SCAN_LINES = 40
         private const val SNAPSHOT_PATH = "adblock/engine.snapshot"
+        private const val NATIVE_SNAPSHOT_PATH = "adblock/engine.rkyv"
         private const val DISABLED_SIGNATURE = "disabled"
 
         /** Source key of the custom rules in [FilterEngine.sourceRuleCounts]. */

@@ -10,5 +10,8 @@ name = "nexa_native"
 crate-type = ["cdylib"]
 
 [dependencies]
+arc-swap = "1.7"
 jni = "0.21"
+memmap2 = "0.9"
 nexa-adblock-core = { path = "../nexa-adblock-core" }
+rkyv = { version = "0.8", features = ["bytecheck"] }

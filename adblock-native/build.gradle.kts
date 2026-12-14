@@ -84,11 +84,13 @@ abstract class BuildRustAndroidJniLibsTask : DefaultTask() {
     @TaskAction
     fun build() {
         val out = outputDir.get().asFile
-        out.mkdirs()
         if (disabled.get()) {
+            out.deleteRecursively()
+            out.mkdirs()
             logger.lifecycle("Native Rust build skipped (-PdisableNativeBuild=true)")
             return
         }
+        out.mkdirs()
         val ndk = ndkHome.orNull
             ?: error("Android NDK not found. Install NDK r27+ or set ANDROID_NDK_HOME, or pass -PdisableNativeBuild=true.")
         val cargoBin = resolveCargoExecutable()
@@ -141,8 +143,12 @@ abstract class BuildRustHostJniTask : DefaultTask() {
     @TaskAction
     fun build() {
         val out = outputDir.get().asFile
+        if (disabled.get()) {
+            out.deleteRecursively()
+            out.mkdirs()
+            return
+        }
         out.mkdirs()
-        if (disabled.get()) return
         val cargoBin = File(System.getProperty("user.home"), ".cargo/bin/cargo")
             .takeIf(File::canExecute)?.absolutePath ?: "cargo"
         val workspaceDir = File(manifestPath.get()).parentFile
