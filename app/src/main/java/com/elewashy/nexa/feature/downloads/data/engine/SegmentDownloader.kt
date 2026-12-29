@@ -67,7 +67,7 @@ internal class SegmentDownloader(
                 if (attempt >= MAX_ATTEMPTS - 1) throw e
                 delay(retryDelayMillis(attempt, e.retryAfter))
             } catch (e: java.io.IOException) {
-                if (e is InsufficientStorageException) throw e
+                if (e is InsufficientStorageException || DownloadTask.isOutOfSpace(e)) throw e
                 if (item.metadata.validator == null || item.totalBytes < 0) throw e
                 val offsetNow = segment.currentOffset
                 if (offsetNow - lastFailureOffset >= RETRY_PROGRESS_RESET_BYTES) attempt = 0
@@ -194,6 +194,8 @@ internal suspend fun <T> withDownloadResponse(
 ): T = coroutineScope {
     val call = client.newCall(request)
     synchronized(calls) { calls.add(call) }
+    // Cancels the socket while a blocking body read is in progress; one lightweight
+    // coroutine per HTTP request, not per buffer.
     val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
         try { awaitCancellation() } finally { call.cancel() }
     }

@@ -822,6 +822,7 @@ class DownloadRepositoryImpl @Inject constructor(
                 // Completion is terminal — drop the resume cache and finished engine task so
                 // completed items do not retain DownloadTask/Job instances in memory.
                 restoredSegmentCache.remove(item.id)
+                lastNotificationUpdateById.remove(item.id)
                 engine.evictFinished(item.id)
                 updateStatus(item, DownloadStatus.COMPLETED)
                 scanMediaFile(item.filePath, item.mimeType)

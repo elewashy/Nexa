@@ -239,6 +239,12 @@ class DownloadTask(
 
     private fun cancelCalls() = synchronized(calls) { calls.forEach(Call::cancel) }
 
+    private fun nearestExistingDirectory(file: File): File? {
+        var directory = file.parentFile
+        while (directory != null && !directory.exists()) directory = directory.parentFile
+        return directory
+    }
+
     private suspend fun fresh(run: Run) {
         updateStatus(DownloadStatus.PENDING, run)
         withDownloadResponse(client, DownloadHttp.request(item), calls) { response ->
@@ -254,7 +260,7 @@ class DownloadTask(
             onMetadata(item, response.header("Content-Disposition"))
             coroutineContext.ensureActive()
             if (total > 0) {
-                val usable = partFile.parentFile?.usableSpace ?: 0L
+                val usable = nearestExistingDirectory(partFile)?.usableSpace ?: 0L
                 if (usable in 1 until total) {
                     throw InsufficientStorageException("Insufficient free space: $usable < $total")
                 }
