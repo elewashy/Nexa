@@ -33,6 +33,8 @@ class DownloadTask(
         const val ERROR_LINK_REFRESH_FAILED = "ERR_LINK_REFRESH_FAILED"
         const val ERROR_SOURCE_UNAVAILABLE = "ERR_SOURCE_UNAVAILABLE"
         const val PART_SUFFIX = ".part"
+        private const val SAMPLE_BUDGET_NANOS = 200_000_000L
+        private const val FAST_SINGLE_STREAM_BYTES_PER_SECOND = 32L * 1024 * 1024
 
         internal fun rebuildSegmentsFromState(restoredSegments: List<PersistedSegment>, totalBytes: Long): List<DownloadSegment>? {
             if (restoredSegments.isEmpty() || totalBytes <= 0) return null
@@ -61,7 +63,7 @@ class DownloadTask(
     @Volatile private var stopped = false
     @Volatile private var writer: SegmentFileWriter? = null
     private val partFile get() = File(item.filePath + PART_SUFFIX)
-    private var lastTick = 0L
+    @Volatile private var lastTick = 0L
     private var speedStart = 0L
     private var speedBytes = 0L
 
@@ -220,21 +222,24 @@ class DownloadTask(
             if (total > 0) output.preAllocate()
             updateStatus(DownloadStatus.DOWNLOADING)
             if (canSplit) {
-                val sampleSize = 256 * 1024L
-                val sample = DownloadSegment(0, 0, sampleSize - 1)
-                val placeholder = DownloadSegment(1, sampleSize, total - 1)
+                val sampleCap = 256 * 1024L
+                val sample = DownloadSegment(0, 0, sampleCap - 1)
+                val placeholder = DownloadSegment(1, sampleCap, total - 1)
                 synchronized(stateLock) {
                     segments.forEach(DownloadSegment::close)
                     segments = listOf(sample, placeholder)
                 }
                 val started = System.nanoTime()
-                worker(sample, output).download(response)
+                // Time-bounded probe: a fast link finishes 256 KiB in a few ms, while a slow
+                // link stops after the budget and still gets parallel ranges immediately.
+                worker(sample, output).download(response, deadlineNanos = started + SAMPLE_BUDGET_NANOS)
                 val elapsed = (System.nanoTime() - started).coerceAtLeast(1)
-                val fast = sampleSize.toDouble() * 1_000_000_000 / elapsed >= 32 * 1024 * 1024
+                val sampledBytes = sample.effectiveDownloadedBytes
+                val fast = sampledBytes > 0 && sampledBytes.toDouble() * 1_000_000_000 / elapsed >= FAST_SINGLE_STREAM_BYTES_PER_SECOND
                 val remainder = if (fast) {
-                    SegmentPlan.createSingleSegment(total - sampleSize, startOffset = sampleSize, startId = 1)
+                    SegmentPlan.createSingleSegment(total - sampledBytes, startOffset = sampledBytes, startId = 1)
                 } else {
-                    SegmentPlan.createSegments(total - sampleSize, startOffset = sampleSize, startId = 1)
+                    SegmentPlan.createSegments(total - sampledBytes, startOffset = sampledBytes, startId = 1)
                 }
                 synchronized(stateLock) {
                     placeholder.close()
@@ -412,8 +417,10 @@ class DownloadTask(
         SegmentDownloader(client, item, segment, output, bandwidthLimiter, stateLock, { progress() }, calls)
 
     private fun progress() {
+        val now = System.nanoTime()
+        // Lock-free fast path: most progress callbacks arrive between 250 ms ticks.
+        if (now - lastTick < 250_000_000) return
         synchronized(stateLock) {
-            val now = System.nanoTime()
             if (now - lastTick < 250_000_000) return
             lastTick = now
             item.downloadedBytes = segments.sumOf { it.effectiveDownloadedBytes }
