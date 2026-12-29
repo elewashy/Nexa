@@ -23,6 +23,14 @@ class SegmentRetryPolicyTest {
         assertEquals(0L, SegmentDownloader.parseRetryAfterMillis(past))
     }
 
+    @Test fun `out-of-space errors are detected across causes`() {
+        assertTrue(DownloadTask.isOutOfSpace(InsufficientStorageException("full")))
+        assertTrue(DownloadTask.isOutOfSpace(java.io.IOException("No space left on device")))
+        assertTrue(DownloadTask.isOutOfSpace(java.io.IOException("write failed", java.io.IOException("ENOSPC"))))
+        assertTrue(DownloadTask.isOutOfSpace(java.io.IOException("EDQUOT: quota")))
+        assertTrue(!DownloadTask.isOutOfSpace(java.io.IOException("Connection reset by peer")))
+    }
+
     @Test fun `invalid Retry-After is ignored`() {
         assertNull(SegmentDownloader.parseRetryAfterMillis(null))
         assertNull(SegmentDownloader.parseRetryAfterMillis("  "))

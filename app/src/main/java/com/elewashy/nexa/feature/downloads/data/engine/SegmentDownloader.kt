@@ -67,6 +67,7 @@ internal class SegmentDownloader(
                 if (attempt >= MAX_ATTEMPTS - 1) throw e
                 delay(retryDelayMillis(attempt, e.retryAfter))
             } catch (e: java.io.IOException) {
+                if (e is InsufficientStorageException) throw e
                 if (item.metadata.validator == null || item.totalBytes < 0) throw e
                 val offsetNow = segment.currentOffset
                 if (offsetNow - lastFailureOffset >= RETRY_PROGRESS_RESET_BYTES) attempt = 0
@@ -182,6 +183,8 @@ internal class SegmentDownloader(
         }
     }
 }
+
+internal class InsufficientStorageException(message: String) : java.io.IOException(message)
 
 internal suspend fun <T> withDownloadResponse(
     client: OkHttpClient,

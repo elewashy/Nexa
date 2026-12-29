@@ -13,5 +13,6 @@ internal fun downloadErrorMessageResource(error: String?): Int = when (error) {
     DownloadTask.ERROR_UNSAFE_RESUME -> R.string.download_resume_unsafe
     DownloadTask.ERROR_FINALIZE_FAILED -> R.string.download_finalize_failed
     DownloadTask.ERROR_RESUME_UNREACHABLE -> R.string.download_resume_unreachable
+    DownloadTask.ERROR_INSUFFICIENT_STORAGE -> R.string.download_insufficient_storage
     else -> R.string.download_failed
 }

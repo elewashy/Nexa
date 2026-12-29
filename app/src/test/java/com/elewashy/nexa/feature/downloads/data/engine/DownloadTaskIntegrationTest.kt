@@ -375,6 +375,24 @@ class DownloadTaskIntegrationTest {
         }
     }
 
+    @Test fun `insufficient free space fails fast with storage error`() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool { r -> Thread(r).apply { isDaemon = true } }
+        server.createContext("/huge") { exchange ->
+            exchange.responseHeaders.add("ETag", "\"huge\"")
+            exchange.sendResponseHeaders(200, Long.MAX_VALUE / 2)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val output = File(temp.newFolder(), "file")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/huge", "file", output.path)
+            assertEquals(DownloadStatus.FAILED, runTask(item))
+            assertEquals(DownloadTask.ERROR_INSUFFICIENT_STORAGE, item.errorMessage)
+            assertFalse(File(output.path + ".part").exists())
+        } finally { server.stop(0) }
+    }
+
     @Test fun `long flaky transfer resets consecutive retry budget after progress`() = runBlocking {
         val payload4 = ByteArray(4 * 1024 * 1024) { (it * 17).toByte() }
         val server = CuttingServer(payload4, maxChunkPerResponse = SegmentDownloader.RETRY_PROGRESS_RESET_BYTES.toInt())

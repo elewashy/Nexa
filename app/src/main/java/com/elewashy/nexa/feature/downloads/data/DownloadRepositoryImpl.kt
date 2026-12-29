@@ -155,6 +155,11 @@ class DownloadRepositoryImpl @Inject constructor(
     private val engine: DownloadEngine by lazy {
         DownloadEngine(
             maxConcurrentDownloads = 3,
+            bufferSizeBytes = if ((context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true) {
+                64 * 1024
+            } else {
+                com.elewashy.nexa.feature.downloads.data.engine.SegmentDownloader.DEFAULT_BUFFER_BYTES
+            },
             refreshLink = { item ->
                 refreshDownloadLink?.invoke(item)
                     ?: LinkRefreshResult.Unsupported
@@ -1706,6 +1711,7 @@ class DownloadRepositoryImpl @Inject constructor(
             DownloadTask.ERROR_STORAGE_PERMISSION,
             DownloadTask.ERROR_LINK_REFRESH_FAILED,
             DownloadTask.ERROR_SOURCE_UNAVAILABLE,
+            DownloadTask.ERROR_INSUFFICIENT_STORAGE,
         )
     }
 

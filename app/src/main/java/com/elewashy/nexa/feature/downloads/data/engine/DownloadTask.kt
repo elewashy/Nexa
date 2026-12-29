@@ -23,6 +23,7 @@ class DownloadTask(
     private val onMetadata: suspend (DownloadItem, String?) -> Unit = { _, _ -> },
     private val refreshLink: suspend (DownloadItem) -> LinkRefreshResult = { LinkRefreshResult.Unsupported },
     private val retryBaseDelayMillis: Long = SegmentDownloader.DEFAULT_RETRY_BASE_DELAY_MILLIS,
+    private val bufferSizeBytes: Int = SegmentDownloader.DEFAULT_BUFFER_BYTES,
 ) {
     companion object {
         const val ERROR_FINALIZE_FAILED = "ERR_DOWNLOAD_FINALIZE_FAILED"
@@ -33,8 +34,25 @@ class DownloadTask(
         const val ERROR_UNSAFE_RESUME = "ERR_UNSAFE_RESUME"
         const val ERROR_LINK_REFRESH_FAILED = "ERR_LINK_REFRESH_FAILED"
         const val ERROR_SOURCE_UNAVAILABLE = "ERR_SOURCE_UNAVAILABLE"
+        const val ERROR_INSUFFICIENT_STORAGE = "ERR_INSUFFICIENT_STORAGE"
         const val PART_SUFFIX = ".part"
         private const val SAMPLE_BUDGET_NANOS = 200_000_000L
+
+        internal fun isOutOfSpace(error: Throwable): Boolean {
+            var current: Throwable? = error
+            while (current != null) {
+                if (current is InsufficientStorageException) return true
+                val message = current.message.orEmpty()
+                if (message.contains("No space left on device", ignoreCase = true) ||
+                    message.contains("ENOSPC", ignoreCase = true) ||
+                    message.contains("EDQUOT", ignoreCase = true) ||
+                    message.contains("Disk quota exceeded", ignoreCase = true) ||
+                    message.contains("Quota exceeded", ignoreCase = true)
+                ) return true
+                current = current.cause
+            }
+            return false
+        }
         private const val FAST_SINGLE_STREAM_BYTES_PER_SECOND = 32L * 1024 * 1024
 
         internal fun rebuildSegmentsFromState(restoredSegments: List<PersistedSegment>, totalBytes: Long): List<DownloadSegment>? {
@@ -131,7 +149,7 @@ class DownloadTask(
             } catch (e: Exception) {
                 coroutineContext.ensureActive()
                 if (!run.cancelled) {
-                    item.errorMessage = when (e) {
+                    item.errorMessage = if (isOutOfSpace(e)) ERROR_INSUFFICIENT_STORAGE else when (e) {
                         is UnsafeResumeException -> ERROR_UNSAFE_RESUME
                         is HttpDownloadException -> item.errorMessage ?: if (!e.retryable) ERROR_RESUME_URL_DEAD else e.message
                         else -> item.errorMessage ?: e.message ?: ERROR_RESUME_UNREACHABLE
@@ -235,6 +253,12 @@ class DownloadTask(
             )
             onMetadata(item, response.header("Content-Disposition"))
             coroutineContext.ensureActive()
+            if (total > 0) {
+                val usable = partFile.parentFile?.usableSpace ?: 0L
+                if (usable in 1 until total) {
+                    throw InsufficientStorageException("Insufficient free space: $usable < $total")
+                }
+            }
             val canSplit = total >= 1024 * 1024 && item.metadata.validator != null && response.header("Accept-Ranges").equals("bytes", true)
             synchronized(stateLock) {
                 segments.forEach(DownloadSegment::close)
@@ -495,7 +519,7 @@ class DownloadTask(
 
     private fun worker(segment: DownloadSegment, output: SegmentFileWriter, run: Run) =
         SegmentDownloader(client, item, segment, output, bandwidthLimiter, stateLock, { progress(run) }, calls,
-            retryBaseDelayMillis = retryBaseDelayMillis)
+            bufferSize = bufferSizeBytes, retryBaseDelayMillis = retryBaseDelayMillis)
 
     private fun progress(run: Run) {
         if (run.cancelled) return

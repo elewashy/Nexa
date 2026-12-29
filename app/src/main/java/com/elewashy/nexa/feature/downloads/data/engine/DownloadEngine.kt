@@ -19,10 +19,11 @@ class DownloadEngine(
     private val onStatusChange: (DownloadItem, DownloadStatus) -> Unit = { _, _ -> },
     private val onMetadata: suspend (DownloadItem, String?) -> Unit = { _, _ -> },
     private val refreshLink: suspend (DownloadItem) -> LinkRefreshResult = { LinkRefreshResult.Unsupported },
+    private val bufferSizeBytes: Int = SegmentDownloader.DEFAULT_BUFFER_BYTES,
 ) {
     private val clientDelegate = lazy {
         OkHttpClient.Builder()
-            .dispatcher(Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 16 })
+            .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 16 })
             .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
             .addNetworkInterceptor(DownloadHttp.redirectCredentials)
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -138,5 +139,6 @@ class DownloadEngine(
         DownloadTask(item, client,
             onProgress = { onProgress(it.item) },
             onStatusChange = { task, status -> onStatusChange(task.item, status) },
-            restoredSegments = restoredSegments, bandwidthLimiter = bandwidth, onMetadata = onMetadata, refreshLink = refreshLink)
+            restoredSegments = restoredSegments, bandwidthLimiter = bandwidth, onMetadata = onMetadata, refreshLink = refreshLink,
+            bufferSizeBytes = bufferSizeBytes)
 }
