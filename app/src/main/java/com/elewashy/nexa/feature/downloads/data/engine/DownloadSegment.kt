@@ -39,6 +39,8 @@ data class DownloadSegment(
         setRestoredHasher(Sha256SegmentHasher(restored))
     }
 
+    internal fun hasActiveHasher(): Boolean = synchronized(digestLock) { hasher != null }
+
     internal fun snapshotBytesAndChecksum(): Pair<Long, String?> = synchronized(digestLock) {
         effectiveDownloadedBytes to checksumLocked()
     }

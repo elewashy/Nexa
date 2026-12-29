@@ -22,6 +22,7 @@ class DownloadTask(
     private val bandwidthLimiter: BandwidthLimiter = BandwidthLimiter(),
     private val onMetadata: suspend (DownloadItem, String?) -> Unit = { _, _ -> },
     private val refreshLink: suspend (DownloadItem) -> LinkRefreshResult = { LinkRefreshResult.Unsupported },
+    private val retryBaseDelayMillis: Long = SegmentDownloader.DEFAULT_RETRY_BASE_DELAY_MILLIS,
 ) {
     companion object {
         const val ERROR_FINALIZE_FAILED = "ERR_DOWNLOAD_FINALIZE_FAILED"
@@ -59,8 +60,12 @@ class DownloadTask(
     private val calls = mutableSetOf<Call>()
     private var segments = emptyList<DownloadSegment>()
     @Volatile private var verifiedRestoredFile = false
-    @Volatile private var job: Job? = null
-    @Volatile private var stopped = false
+    private class Run {
+        @Volatile var cancelled = false
+        @Volatile var terminal = false
+        @Volatile var job: Job? = null
+    }
+    @Volatile private var currentRun: Run? = null
     @Volatile private var writer: SegmentFileWriter? = null
     private val partFile get() = File(item.filePath + PART_SUFFIX)
     @Volatile private var lastTick = 0L
@@ -71,13 +76,17 @@ class DownloadTask(
     fun resume(parentScope: CoroutineScope) = launch(parentScope)
 
     private fun launch(scope: CoroutineScope): Job {
-        val previous = job
-        if (previous?.isActive == true) return previous
-        stopped = false
-        job = scope.launch(Dispatchers.IO) {
-            previous?.join()
+        val previousRun = currentRun
+        val previousJob = previousRun?.job
+        // Ignore a duplicate start while the same transfer is still running, but allow a
+        // resume that arrives while a cancelled/failed run is still finishing its cleanup.
+        if (previousJob?.isActive == true && previousRun.cancelled.not() && !previousRun.terminal) return previousJob
+        val run = Run()
+        val job = scope.launch(Dispatchers.IO) {
+            previousJob?.join()
             try {
                 coroutineContext.ensureActive()
+                if (run.cancelled) return@launch
                 item.errorMessage = null
                 lastTick = 0
                 item.downloadSpeedBytesPerSecond = 0
@@ -85,22 +94,26 @@ class DownloadTask(
                 speedBytes = item.downloadedBytes
                 if (segments.isEmpty() && restoredSegments.isNotEmpty()) {
                     synchronized(stateLock) {
-                        segments = rebuildSegmentsFromState(restoredSegments, item.totalBytes)
-                            ?: throw UnsafeResumeException("Invalid saved segment coverage")
+                        if (segments.isEmpty()) {
+                            segments = rebuildSegmentsFromState(restoredSegments, item.totalBytes)
+                                ?: throw UnsafeResumeException("Invalid saved segment coverage")
+                        }
                     }
                 }
                 try {
-                    transfer()
+                    transfer(run)
                 } catch (error: HttpDownloadException) {
+                    if (run.cancelled) return@launch
                     if (error.code !in setOf(401, 403, 404, 410)) throw error
                     when (val result = refreshLink(item.copy())) {
                         is LinkRefreshResult.Success -> {
                             coroutineContext.ensureActive()
+                            if (run.cancelled) return@launch
                             item.metadata = item.metadata.copy(resolvedUrl = result.url)
                             onMetadata(item, null)
                             writer?.close()
                             writer = null
-                            transfer()
+                            transfer(run)
                         }
                         LinkRefreshResult.Failed -> {
                             item.errorMessage = ERROR_LINK_REFRESH_FAILED
@@ -117,13 +130,13 @@ class DownloadTask(
                 throw e
             } catch (e: Exception) {
                 coroutineContext.ensureActive()
-                if (!stopped) {
+                if (!run.cancelled) {
                     item.errorMessage = when (e) {
                         is UnsafeResumeException -> ERROR_UNSAFE_RESUME
                         is HttpDownloadException -> item.errorMessage ?: if (!e.retryable) ERROR_RESUME_URL_DEAD else e.message
                         else -> item.errorMessage ?: e.message ?: ERROR_RESUME_UNREACHABLE
                     }
-                    updateStatus(DownloadStatus.FAILED)
+                    updateStatus(DownloadStatus.FAILED, run)
                 }
             } finally {
                 item.downloadedBytes = synchronized(stateLock) {
@@ -136,22 +149,25 @@ class DownloadTask(
                 try { writer?.close() } finally { writer = null }
             }
         }
-        return job!!
+        run.job = job
+        currentRun = run
+        return job
     }
 
-    private suspend fun transfer() {
+    private suspend fun transfer(run: Run) {
         if (item.downloadedBytes > 0 || segments.any { it.downloadedBytes > 0 } ||
-            segments.isNotEmpty() && segments.all { it.status == SegmentStatus.COMPLETED }) resumeExisting() else fresh()
+            segments.isNotEmpty() && segments.all { it.status == SegmentStatus.COMPLETED }) resumeExisting(run) else fresh(run)
     }
 
     fun pause() {
+        val run = currentRun
         val alreadyCompleted = synchronized(stateLock) {
             if (item.status == DownloadStatus.COMPLETED) return@synchronized true
-            stopped = true
+            run?.cancelled = true
             false
         }
         if (alreadyCompleted) return
-        job?.cancel()
+        run?.job?.cancel()
         cancelCalls()
         synchronized(stateLock) {
             if (item.status == DownloadStatus.COMPLETED) return
@@ -163,14 +179,15 @@ class DownloadTask(
     }
 
     fun cancel(cleanupScope: CoroutineScope? = null): Job {
+        val run = currentRun
         synchronized(stateLock) {
-            stopped = true
+            run?.cancelled = true
             item.status = DownloadStatus.CANCELLED
             onStatusChange(this, DownloadStatus.CANCELLED)
         }
-        job?.cancel()
+        run?.job?.cancel()
         cancelCalls()
-        val previous = job
+        val previous = run?.job
         val path = partFile
         val cleanup = (cleanupScope ?: CoroutineScope(Dispatchers.IO)).launch(Dispatchers.IO) {
             previous?.join()
@@ -181,11 +198,20 @@ class DownloadTask(
     }
 
     fun cleanup(): Job? {
-        synchronized(stateLock) { stopped = true }
-        job?.cancel()
+        val run = currentRun
+        synchronized(stateLock) { run?.cancelled = true }
+        val previous = run?.job
+        previous?.cancel()
         cancelCalls()
-        closeAllSegmentHashers()
-        return job
+        if (previous == null || previous.isCompleted) {
+            closeAllSegmentHashers()
+            return null
+        }
+        // Wait for workers to stop before releasing hashers so no worker can update a closed handle.
+        return CoroutineScope(Dispatchers.IO).launch {
+            previous.join()
+            closeAllSegmentHashers()
+        }
     }
 
     private fun closeAllSegmentHashers() {
@@ -195,8 +221,8 @@ class DownloadTask(
 
     private fun cancelCalls() = synchronized(calls) { calls.forEach(Call::cancel) }
 
-    private suspend fun fresh() {
-        updateStatus(DownloadStatus.PENDING)
+    private suspend fun fresh(run: Run) {
+        updateStatus(DownloadStatus.PENDING, run)
         withDownloadResponse(client, DownloadHttp.request(item), calls) { response ->
             DownloadHttp.checkStatus(response)
             if (response.code != 200) throw UnsafeResumeException("Unexpected initial response ${response.code}")
@@ -220,7 +246,7 @@ class DownloadTask(
             writer = output
             // setLength is sparse sizing, not physical disk-space reservation.
             if (total > 0) output.preAllocate()
-            updateStatus(DownloadStatus.DOWNLOADING)
+            updateStatus(DownloadStatus.DOWNLOADING, run)
             if (canSplit) {
                 val sampleCap = 256 * 1024L
                 val sample = DownloadSegment(0, 0, sampleCap - 1)
@@ -232,7 +258,7 @@ class DownloadTask(
                 val started = System.nanoTime()
                 // Time-bounded probe: a fast link finishes 256 KiB in a few ms, while a slow
                 // link stops after the budget and still gets parallel ranges immediately.
-                worker(sample, output).download(response, deadlineNanos = started + SAMPLE_BUDGET_NANOS)
+                worker(sample, output, run).download(response, deadlineNanos = started + SAMPLE_BUDGET_NANOS)
                 val elapsed = (System.nanoTime() - started).coerceAtLeast(1)
                 val sampledBytes = sample.effectiveDownloadedBytes
                 val fast = sampledBytes > 0 && sampledBytes.toDouble() * 1_000_000_000 / elapsed >= FAST_SINGLE_STREAM_BYTES_PER_SECOND
@@ -251,7 +277,7 @@ class DownloadTask(
             coroutineScope {
                 activeSegments.forEachIndexed { index, segment ->
                     launch {
-                        try { worker(segment, output).download(if (index == 0) response else null) }
+                        try { worker(segment, output, run).download(if (index == 0) response else null) }
                         catch (e: UnsafeResumeException) {
                             if (index == 0) throw e
                             rangeRefused.set(true)
@@ -271,20 +297,20 @@ class DownloadTask(
                     segments.filter { it.startByte > first.startByte }.forEach(DownloadSegment::close)
                     segments = segments.takeWhile { it.startByte <= first.startByte } + tail
                 }
-                worker(tail, output).download(response)
+                worker(tail, output, run).download(response)
             }
-            finalize(output)
+            finalize(output, run)
         }
     }
 
-    private suspend fun resumeExisting() {
+    private suspend fun resumeExisting(run: Run) {
         if (segments.isEmpty()) throw UnsafeResumeException("No verified partial-file map")
         item.downloadedBytes = synchronized(stateLock) { segments.sumOf { it.effectiveDownloadedBytes } }
         if (!partFile.isFile) {
             // Recovery after a successful move followed by a process kill before the DB commit.
             if (segments.all { it.status == SegmentStatus.COMPLETED } && File(item.filePath).isFile && File(item.filePath).length() == item.totalBytes) {
                 closeAllSegmentHashers()
-                updateStatus(DownloadStatus.COMPLETED)
+                updateStatus(DownloadStatus.COMPLETED, run)
                 return
             }
             throw UnsafeResumeException("Partial file missing")
@@ -295,13 +321,67 @@ class DownloadTask(
         if (segments.any { it.hasRemainingBytes } && (item.metadata.validator == null || item.totalBytes <= 0)) {
             throw UnsafeResumeException("Resource has no safe resume validator/length; partial data preserved")
         }
+        ensureSegmentHashers()
         val output = SegmentFileWriter(partFile.path, item.totalBytes)
         writer = output
-        updateStatus(DownloadStatus.DOWNLOADING)
+        updateStatus(DownloadStatus.DOWNLOADING, run)
         coroutineScope {
-            segments.filter { it.hasRemainingBytes }.forEach { segment -> launch { worker(segment, output).download() } }
+            segments.filter { it.hasRemainingBytes }.forEach { segment -> launch { worker(segment, output, run).download() } }
         }
-        finalize(output)
+        finalize(output, run)
+    }
+
+    /**
+     * Failed runs release native hashers to bound memory. Before continuing in-process,
+     * rebuild each partially downloaded segment's hasher from the verified bytes on disk so
+     * the persisted checkpoint always covers the whole segment prefix, not just new bytes.
+     */
+    private suspend fun ensureSegmentHashers() {
+        val missing = synchronized(stateLock) {
+            segments.filter { it.downloadedBytes > 0 && it.hasRemainingBytes && !it.hasActiveHasher() }
+        }
+        if (missing.isEmpty()) return
+        java.nio.channels.FileChannel.open(partFile.toPath(), java.nio.file.StandardOpenOption.READ).use { channel ->
+            coroutineScope {
+                missing.forEach { segment ->
+                    launch(Dispatchers.IO) { rebuildSegmentHasher(channel, segment) }
+                }
+            }
+        }
+    }
+
+    private suspend fun rebuildSegmentHasher(channel: java.nio.channels.FileChannel, segment: DownloadSegment) {
+        val expected = segment.checksum()
+            ?: throw UnsafeResumeException("Saved partial bytes have no integrity checkpoint")
+        val hasher = if (SegmentHasher.isBlake3Checksum(expected)) {
+            if (!NexaNative.isAvailable) throw UnsafeResumeException("Native BLAKE3 verifier unavailable for saved checkpoint")
+            NativeBlake3SegmentHasher.createOrNull() ?: throw IOException("Unable to allocate native BLAKE3 hasher")
+        } else {
+            Sha256SegmentHasher()
+        }
+        try {
+            val buffer = java.nio.ByteBuffer.allocateDirect(64 * 1024)
+            var position = segment.startByte
+            var remaining = segment.downloadedBytes
+            while (remaining > 0) {
+                coroutineContext.ensureActive()
+                buffer.clear()
+                buffer.limit(minOf(buffer.capacity().toLong(), remaining).toInt())
+                val read = channel.read(buffer, position)
+                if (read < 0) throw UnsafeResumeException("Partial file is shorter than saved progress")
+                if (read == 0) continue
+                buffer.flip()
+                hasher.update(buffer)
+                position += read
+                remaining -= read
+            }
+            val actual = hasher.checksum() ?: throw IOException("Unable to compute segment checksum")
+            if (actual != expected) throw UnsafeResumeException("Saved partial bytes failed integrity validation")
+            segment.setRestoredHasher(hasher)
+        } catch (e: Throwable) {
+            hasher.close()
+            throw e
+        }
     }
 
     private suspend fun verifyRestoredBytes() {
@@ -413,15 +493,17 @@ class DownloadTask(
         }
     }
 
-    private fun worker(segment: DownloadSegment, output: SegmentFileWriter) =
-        SegmentDownloader(client, item, segment, output, bandwidthLimiter, stateLock, { progress() }, calls)
+    private fun worker(segment: DownloadSegment, output: SegmentFileWriter, run: Run) =
+        SegmentDownloader(client, item, segment, output, bandwidthLimiter, stateLock, { progress(run) }, calls,
+            retryBaseDelayMillis = retryBaseDelayMillis)
 
-    private fun progress() {
+    private fun progress(run: Run) {
+        if (run.cancelled) return
         val now = System.nanoTime()
         // Lock-free fast path: most progress callbacks arrive between 250 ms ticks.
         if (now - lastTick < 250_000_000) return
         synchronized(stateLock) {
-            if (now - lastTick < 250_000_000) return
+            if (run.cancelled || now - lastTick < 250_000_000) return
             lastTick = now
             item.downloadedBytes = segments.sumOf { it.effectiveDownloadedBytes }
             val elapsed = now - speedStart
@@ -454,19 +536,20 @@ class DownloadTask(
         )
     }
 
-    private suspend fun finalize(output: SegmentFileWriter) {
+    private suspend fun finalize(output: SegmentFileWriter, run: Run) {
         coroutineContext.ensureActive()
+        if (run.cancelled) return
         val bytes = synchronized(stateLock) { segments.sumOf { it.effectiveDownloadedBytes } }
         if (item.totalBytes >= 0 && bytes != item.totalBytes) throw IOException("Incomplete download: $bytes/${item.totalBytes}")
         output.force()
         output.close()
         writer = null
         coroutineContext.ensureActive()
-        if (stopped) return
+        if (run.cancelled) return
         if (partFile.length() != bytes) throw IOException("Output length mismatch")
         // No REPLACE_EXISTING: never delete an unrelated file that claimed the target name.
         synchronized(stateLock) {
-            if (stopped) return
+            if (run.cancelled) return
             try { Files.move(partFile.toPath(), File(item.filePath).toPath()) }
             catch (e: IOException) { item.errorMessage = ERROR_FINALIZE_FAILED; throw e }
             item.totalBytes = bytes
@@ -474,14 +557,16 @@ class DownloadTask(
             item.downloadSpeedBytesPerSecond = 0
             item.etaSeconds = 0
             segments.forEach(DownloadSegment::close)
+            run.terminal = true
             item.status = DownloadStatus.COMPLETED
             onStatusChange(this, DownloadStatus.COMPLETED)
         }
     }
 
-    private fun updateStatus(status: DownloadStatus) {
+    private fun updateStatus(status: DownloadStatus, run: Run) {
         synchronized(stateLock) {
-            if (stopped) return
+            if (run.cancelled) return
+            if (status == DownloadStatus.FAILED || status == DownloadStatus.COMPLETED) run.terminal = true
             item.status = status
             onStatusChange(this, status)
         }

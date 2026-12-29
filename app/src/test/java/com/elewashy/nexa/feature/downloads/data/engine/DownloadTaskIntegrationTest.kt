@@ -59,9 +59,13 @@ class DownloadTaskIntegrationTest {
         return server to requests
     }
 
-    private suspend fun runTask(item: DownloadItem, states: List<PersistedSegment> = emptyList()): DownloadStatus = coroutineScope {
+    private suspend fun runTask(
+        item: DownloadItem,
+        states: List<PersistedSegment> = emptyList(),
+        retryBaseDelayMillis: Long = SegmentDownloader.DEFAULT_RETRY_BASE_DELAY_MILLIS,
+    ): DownloadStatus = coroutineScope {
         val done = CompletableDeferred<DownloadStatus>()
-        val task = DownloadTask(item, OkHttpClient(), restoredSegments = states,
+        val task = DownloadTask(item, OkHttpClient(), restoredSegments = states, retryBaseDelayMillis = retryBaseDelayMillis,
             onStatusChange = { _, status ->
                 if (status == DownloadStatus.COMPLETED || status == DownloadStatus.FAILED) done.complete(status)
             })
@@ -336,6 +340,108 @@ class DownloadTaskIntegrationTest {
         } finally {
             scope.cancel()
             server.stop(0)
+        }
+    }
+
+    @Test fun `in-process resume rebuilds hashers and keeps restart checkpoints valid`() = runBlocking {
+        val server = CuttingServer(payload, maxChunkPerResponse = 64 * 1024)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val output = File(temp.newFolder(), "file")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.port}/file", "file", output.path)
+            val terminals = kotlinx.coroutines.channels.Channel<DownloadStatus>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val task = DownloadTask(item, OkHttpClient(), retryBaseDelayMillis = 1L,
+                onStatusChange = { _, status ->
+                    if (status == DownloadStatus.COMPLETED || status == DownloadStatus.FAILED) terminals.trySend(status)
+                })
+            task.start(scope)
+            assertEquals(DownloadStatus.FAILED, withTimeout(20_000) { terminals.receive() })
+            assertTrue("Failure must leave partial progress", item.downloadedBytes > 0)
+            // Resume in the same process while the server still cuts responses. The released
+            // hashers must be rebuilt from disk so the checkpoint covers the whole prefix.
+            task.resume(scope)
+            assertEquals(DownloadStatus.FAILED, withTimeout(20_000) { terminals.receive() })
+            val snapshot = task.snapshotProgress()
+            assertTrue(snapshot.segments.any { it.downloadedBytes > 0 && it.sha256?.startsWith("b3:") == true })
+            server.healthy = true
+            val resumedItem = DownloadItem(2, item.url, "file", output.path,
+                totalBytes = item.totalBytes, downloadedBytes = snapshot.downloadedBytes,
+                metadata = item.metadata.copy())
+            assertEquals(DownloadStatus.COMPLETED, runTask(resumedItem, snapshot.segments))
+            assertArrayEquals(payload, output.readBytes())
+        } finally {
+            scope.cancel()
+            server.close()
+        }
+    }
+
+    @Test fun `long flaky transfer resets consecutive retry budget after progress`() = runBlocking {
+        val payload4 = ByteArray(4 * 1024 * 1024) { (it * 17).toByte() }
+        val server = CuttingServer(payload4, maxChunkPerResponse = SegmentDownloader.RETRY_PROGRESS_RESET_BYTES.toInt())
+        try {
+            val output = File(temp.newFolder(), "file")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.port}/file", "file", output.path)
+            assertEquals(DownloadStatus.COMPLETED, runTask(item, retryBaseDelayMillis = 1L))
+            assertArrayEquals(payload4, output.readBytes())
+        } finally { server.close() }
+    }
+
+    /** Raw HTTP/1.1 server that closes each connection after at most [maxChunkPerResponse] bytes. */
+    private class CuttingServer(
+        private val body: ByteArray,
+        private val maxChunkPerResponse: Int,
+    ) : java.io.Closeable {
+        private val serverSocket = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        private val executor = Executors.newCachedThreadPool { r -> Thread(r).apply { isDaemon = true } }
+        @Volatile private var closed = false
+        @Volatile var healthy = false
+        val port get() = serverSocket.localPort
+
+        init {
+            executor.execute {
+                while (!closed) {
+                    val socket = try { serverSocket.accept() } catch (_: java.io.IOException) { break }
+                    executor.execute { handle(socket) }
+                }
+            }
+        }
+
+        private fun handle(socket: java.net.Socket) {
+            socket.use { s ->
+                try {
+                    val input = s.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                    val requestLine = input.readLine() ?: return
+                    var rangeHeader: String? = null
+                    while (true) {
+                        val line = input.readLine() ?: break
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Range:", ignoreCase = true)) rangeHeader = line.substringAfter(':').trim()
+                    }
+                    val matched = rangeHeader?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+                    val start = matched?.groupValues?.get(1)?.toInt() ?: 0
+                    val end = matched?.groupValues?.get(2)?.toInt() ?: body.lastIndex
+                    val length = end - start + 1
+                    val headers = buildString {
+                        append("HTTP/1.1 ${if (matched != null) "206 Partial Content" else "200 OK"}\r\n")
+                        append("ETag: \"v1\"\r\n")
+                        append("Accept-Ranges: bytes\r\n")
+                        if (matched != null) append("Content-Range: bytes $start-$end/${body.size}\r\n")
+                        append("Content-Length: $length\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    val out = s.getOutputStream()
+                    out.write(headers.toByteArray(Charsets.ISO_8859_1))
+                    val send = if (healthy) length else minOf(length, maxChunkPerResponse)
+                    out.write(body, start, send)
+                    out.flush()
+                } catch (_: java.io.IOException) { }
+            }
+        }
+
+        override fun close() {
+            closed = true
+            runCatching { serverSocket.close() }
+            executor.shutdownNow()
         }
     }
 }

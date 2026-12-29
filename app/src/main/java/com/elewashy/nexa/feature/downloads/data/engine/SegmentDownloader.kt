@@ -8,6 +8,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.io.EOFException
 import java.nio.ByteBuffer
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.ThreadLocalRandom
 import kotlin.coroutines.coroutineContext
 
 /** One fixed, disjoint range; progress is published only after a complete disk write. */
@@ -21,10 +24,14 @@ internal class SegmentDownloader(
     private val onProgress: (Long) -> Unit,
     private val calls: MutableSet<Call>,
     private val bufferSize: Int = DEFAULT_BUFFER_BYTES,
+    private val retryBaseDelayMillis: Long = DEFAULT_RETRY_BASE_DELAY_MILLIS,
 ) {
     suspend fun download(initialResponse: Response? = null, deadlineNanos: Long = Long.MAX_VALUE) {
         var first = initialResponse
         var attempt = 0
+        // Consecutive failures reset once the segment makes meaningful progress, so a long
+        // transfer on a flaky link is not abandoned after five total interruptions.
+        var lastFailureOffset = segment.currentOffset
         // Direct buffer eliminates the extra JVM-heap-to-direct copy inside FileChannel.write
         // and lets Conscrypt/BoringSSL hash directly from native memory. Okio returns at most
         // 8 KiB per read(ByteBuffer), so the stream loop fills this buffer across several reads
@@ -53,12 +60,19 @@ internal class SegmentDownloader(
             } catch (e: UnsafeResumeException) {
                 throw e
             } catch (e: HttpDownloadException) {
-                if (!e.retryable || attempt >= 4) throw e
-                val seconds = e.retryAfter?.toLongOrNull()?.coerceIn(0, 300)
-                delay(seconds?.times(1000) ?: (500L shl attempt))
+                if (!e.retryable) throw e
+                val offsetNow = segment.currentOffset
+                if (offsetNow - lastFailureOffset >= RETRY_PROGRESS_RESET_BYTES) attempt = 0
+                lastFailureOffset = offsetNow
+                if (attempt >= MAX_ATTEMPTS - 1) throw e
+                delay(retryDelayMillis(attempt, e.retryAfter))
             } catch (e: java.io.IOException) {
-                if (attempt >= 4 || item.metadata.validator == null || item.totalBytes < 0) throw e
-                delay(500L shl attempt)
+                if (item.metadata.validator == null || item.totalBytes < 0) throw e
+                val offsetNow = segment.currentOffset
+                if (offsetNow - lastFailureOffset >= RETRY_PROGRESS_RESET_BYTES) attempt = 0
+                lastFailureOffset = offsetNow
+                if (attempt >= MAX_ATTEMPTS - 1) throw e
+                delay(retryDelayMillis(attempt, null))
             }
             attempt++
         }
@@ -83,10 +97,18 @@ internal class SegmentDownloader(
             buffer.clear()
             buffer.limit(minOf(buffer.capacity().toLong(), remaining).toInt())
             var eof = false
+            var readError: java.io.IOException? = null
             while (buffer.hasRemaining()) {
                 coroutineContext.ensureActive()
                 if (boundedDeadline && System.nanoTime() >= deadlineNanos) break
-                val count = source.read(buffer)
+                val count = try {
+                    source.read(buffer)
+                } catch (e: java.io.IOException) {
+                    // Keep the bytes already received in this buffer so a mid-buffer drop
+                    // still advances the segment and the retry resumes after them.
+                    readError = e
+                    break
+                }
                 if (count < 0) {
                     eof = true
                     break
@@ -107,6 +129,7 @@ internal class SegmentDownloader(
                 segment.updateDigestAndAdvance(buffer, filled)
                 onProgress(filled.toLong())
             }
+            if (readError != null) throw readError
             if (eof) {
                 if (segment.endByte != Long.MAX_VALUE) {
                     throw EOFException("Response ended before the requested range was complete")
@@ -129,9 +152,34 @@ internal class SegmentDownloader(
         }
     }
 
+    private fun retryDelayMillis(attempt: Int, retryAfter: String?): Long {
+        parseRetryAfterMillis(retryAfter)?.let { return it }
+        val base = (retryBaseDelayMillis shl attempt.coerceAtMost(16)).coerceAtMost(MAX_RETRY_DELAY_MILLIS)
+        val jitterBound = base / 5
+        val jitter = if (jitterBound > 0) ThreadLocalRandom.current().nextLong(-jitterBound, jitterBound + 1) else 0L
+        return (base + jitter).coerceIn(0L, MAX_RETRY_DELAY_MILLIS)
+    }
+
     companion object {
         const val DEFAULT_BUFFER_BYTES = 128 * 1024
         const val MIN_BUFFER_BYTES = 8 * 1024
+        const val DEFAULT_RETRY_BASE_DELAY_MILLIS = 500L
+        const val MAX_ATTEMPTS = 5
+        const val RETRY_PROGRESS_RESET_BYTES = 256 * 1024L
+        const val MAX_RETRY_DELAY_MILLIS = 60_000L
+        const val MAX_RETRY_AFTER_SECONDS = 300L
+
+        /** Accepts delta-seconds or an RFC 9110 HTTP-date; returns null if unparseable. */
+        internal fun parseRetryAfterMillis(value: String?): Long? {
+            val text = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            text.toLongOrNull()?.let { seconds ->
+                return seconds.coerceIn(0L, MAX_RETRY_AFTER_SECONDS) * 1000L
+            }
+            return runCatching {
+                val target = OffsetDateTime.parse(text, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+                (target - System.currentTimeMillis()).coerceIn(0L, MAX_RETRY_AFTER_SECONDS * 1000L)
+            }.getOrNull()
+        }
     }
 }
 
