@@ -1197,15 +1197,7 @@ class DownloadRepositoryImpl @Inject constructor(
     private fun pushSnapshot() {
         _downloads.value = downloadItems.values
             .map { it.copy() }
-            .sortedWith(
-                compareBy<DownloadItem> {
-                    when (it.status) {
-                        DownloadStatus.DOWNLOADING -> 0
-                        DownloadStatus.PENDING -> 1
-                        else -> 2
-                    }
-                }.thenByDescending { it.createdAt }
-            )
+            .sortedWith(DOWNLOAD_DISPLAY_ORDER)
     }
 
     // ===================================================================
@@ -1754,6 +1746,16 @@ class DownloadRepositoryImpl @Inject constructor(
 
         /** Statuses that count as "active" for duplicate-URL detection. */
         private val ACTIVE_STATUSES = setOf(DownloadStatus.DOWNLOADING, DownloadStatus.PENDING)
+
+        /** Stable display order reused on every UI emission to avoid per-tick comparator allocation. */
+        private val DOWNLOAD_DISPLAY_ORDER: Comparator<DownloadItem> =
+            compareBy<DownloadItem> {
+                when (it.status) {
+                    DownloadStatus.DOWNLOADING -> 0
+                    DownloadStatus.PENDING -> 1
+                    else -> 2
+                }
+            }.thenByDescending { it.createdAt }
 
         /** Automatic retry backoff schedule — one attempt per entry. */
         private val AUTO_RETRY_DELAYS_MS = longArrayOf(3_000L, 15_000L, 60_000L)

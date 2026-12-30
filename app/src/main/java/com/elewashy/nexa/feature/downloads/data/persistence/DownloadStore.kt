@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -58,6 +59,7 @@ class DownloadStore @Inject constructor(
 
     private val dirty = ConcurrentHashMap.newKeySet<Long>()
     private val pendingDeletes = ConcurrentHashMap.newKeySet<Long>()
+    private val drainSignal = Channel<Unit>(Channel.CONFLATED)
 
     // Failure health is operation-specific: a successful write for B must not
     // clear a still-pending failure for A and falsely report recovery.
@@ -80,14 +82,17 @@ class DownloadStore @Inject constructor(
     // ── Batched progress persistence ────────────────────────────────────
 
     fun markProgress(id: Long) {
-        if (id !in pendingDeletes) dirty.add(id)
+        if (id !in pendingDeletes) {
+            dirty.add(id)
+            drainSignal.trySend(Unit)
+        }
     }
 
     /** Guards against a second loop when repository init retries. */
     @Volatile
     private var batchLoopStarted = false
 
-    /** Starts the coalescing loop; call once after state load completes. */
+    /** Starts the event-driven coalescing loop; sleeps with zero wakeups while idle. */
     @Synchronized
     fun startBatchLoop() {
         if (batchLoopStarted) return
@@ -95,6 +100,10 @@ class DownloadStore @Inject constructor(
         writerScope.launch {
             var retryDelayMs = BATCH_INTERVAL_MS
             while (isActive) {
+                if (dirty.isEmpty() && pendingDeletes.isEmpty()) {
+                    drainSignal.receive()
+                    retryDelayMs = BATCH_INTERVAL_MS
+                }
                 delay(retryDelayMs)
                 val failuresBefore = failureGeneration.get()
                 try {
@@ -115,7 +124,9 @@ class DownloadStore @Inject constructor(
     private suspend fun drainDirty() {
         // Deletes are durable intents: retain them until Room confirms success.
         // This prevents a disk-full failure from resurrecting a removed row.
-        pendingDeletes.toList().forEach { id -> runDelete(id, rethrow = false) }
+        if (pendingDeletes.isNotEmpty()) {
+            pendingDeletes.toList().forEach { id -> runDelete(id, rethrow = false) }
+        }
 
         if (dirty.isEmpty()) return
         val ids = dirty.toSet().filterNot { it in pendingDeletes }
@@ -172,6 +183,7 @@ class DownloadStore @Inject constructor(
         } catch (e: Exception) {
             dirty.add(id)
             failedUpserts.add(id)
+            drainSignal.trySend(Unit)
             recordFailure("$failureMessage for download $id", e)
         }
     }
@@ -182,6 +194,7 @@ class DownloadStore @Inject constructor(
         // Delete supersedes every earlier upsert intent for this id.
         failedUpserts.remove(id)
         pendingDeletes.add(id)
+        drainSignal.trySend(Unit)
     }
 
     /**
@@ -228,6 +241,7 @@ class DownloadStore @Inject constructor(
             // receives the exception and can surface operation-specific state.
             dirty.addAll(writableIds)
             failedUpserts.addAll(writableIds)
+            drainSignal.trySend(Unit)
             recordFailure("Structural persist failed for downloads $writableIds", e)
             throw e
         }

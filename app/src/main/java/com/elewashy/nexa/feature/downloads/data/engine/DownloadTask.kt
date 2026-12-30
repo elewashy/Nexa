@@ -90,10 +90,12 @@ class DownloadTask(
     @Volatile private var verifiedRestoredFile = false
     private class Run {
         @Volatile var cancelled = false
-        @Volatile var softPaused = false
+        val softPauseSignal = SoftPauseSignal()
+        val softPaused: Boolean get() = softPauseSignal.paused
         @Volatile var parked = false
         @Volatile var terminal = false
         @Volatile var canSoftPause: () -> Boolean = { false }
+        @Volatile var softPauseWatchdog: Job? = null
         @Volatile var job: Job? = null
     }
     private class ParkedStream(
@@ -229,7 +231,7 @@ class DownloadTask(
         val alreadyCompleted = synchronized(stateLock) {
             if (item.status == DownloadStatus.COMPLETED) return@synchronized true
             if (run != null && !run.cancelled && !run.terminal && run.canSoftPause()) {
-                run.softPaused = true
+                run.softPauseSignal.paused = true
             } else {
                 run?.cancelled = true
             }
@@ -239,7 +241,7 @@ class DownloadTask(
         val softPausing = run != null && run.softPaused && !run.cancelled
         if (softPausing) {
             val targetRun = run
-            streamHousekeepingScope.launch {
+            targetRun.softPauseWatchdog = streamHousekeepingScope.launch {
                 delay(SOFT_PAUSE_GRACE_MS)
                 val shouldHardCancel = synchronized(parkedStreamLock) {
                     if (targetRun.parked || targetRun.terminal || targetRun.cancelled) {
@@ -332,6 +334,8 @@ class DownloadTask(
             run.parked = true
             run.terminal = true
         }
+        run.softPauseWatchdog?.cancel()
+        run.softPauseWatchdog = null
     }
 
     private fun hasValidParkedStream(pending: List<DownloadSegment>): Boolean {
@@ -488,7 +492,7 @@ class DownloadTask(
                             output,
                             run,
                             allowAsyncCommit = true,
-                            shouldParkStream = { run.softPaused },
+                            softPauseSignal = run.softPauseSignal,
                         ).download(
                             initialResponse = response,
                             sharedBuffer = primaryBuf,
@@ -582,7 +586,7 @@ class DownloadTask(
                                         output,
                                         run,
                                         onServerThrottle = onThrottle,
-                                        shouldParkStream = { run.softPaused && rangeRefused.get() },
+                                        softPauseSignal = run.softPauseSignal,
                                     ).download(
                                         initialResponse = response,
                                         sharedBuffer = primaryBuf,
@@ -715,7 +719,7 @@ class DownloadTask(
                             run,
                             allowAsyncCommit = true,
                             allowRangeRetry = false,
-                            shouldParkStream = { run.softPaused },
+                            softPauseSignal = run.softPauseSignal,
                         ).download(initialResponse = response, sharedBuffer = primaryBuf)
                     } catch (_: StreamParkedException) {
                         parkStream(initialScope, tail.currentOffset, run)
@@ -781,7 +785,7 @@ class DownloadTask(
                                 run,
                                 allowAsyncCommit = true,
                                 allowRangeRetry = false,
-                                shouldParkStream = { run.softPaused },
+                                softPauseSignal = run.softPauseSignal,
                             ).download(
                                 initialResponse = adoptedScope.response,
                                 sharedBuffer = sharedBuf,
@@ -948,7 +952,7 @@ class DownloadTask(
                                                         onProtocolDetected = onProtocol,
                                                         allowAsyncCommit = true,
                                                         allowRangeRetry = false,
-                                                        shouldParkStream = { run.softPaused },
+                                                        softPauseSignal = run.softPauseSignal,
                                                     ).download(initialResponse = streamScope.response, sharedBuffer = directBuf)
                                                 } catch (_: StreamParkedException) {
                                                     parkStream(streamScope, fullSegment.currentOffset, run)
@@ -1268,7 +1272,7 @@ class DownloadTask(
         allowAsyncCommit: Boolean = false,
         allowRangeRetry: Boolean = true,
         onFullResponseOnRange: (suspend (StreamParkingScope, java.nio.ByteBuffer) -> FullResponseOutcome)? = null,
-        shouldParkStream: () -> Boolean = { false },
+        softPauseSignal: SoftPauseSignal? = null,
     ) = SegmentDownloader(
         client,
         item,
@@ -1288,7 +1292,7 @@ class DownloadTask(
         allowAsyncCommit = allowAsyncCommit,
         allowRangeRetry = allowRangeRetry,
         onFullResponseOnRange = onFullResponseOnRange,
-        shouldParkStream = shouldParkStream,
+        softPauseSignal = softPauseSignal,
     )
 
     private fun progress(deltaBytes: Long, nowNanos: Long, run: Run) {

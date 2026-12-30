@@ -32,7 +32,7 @@ internal class SegmentDownloader(
     private val allowAsyncCommit: Boolean = false,
     private val allowRangeRetry: Boolean = true,
     private val onFullResponseOnRange: (suspend (StreamParkingScope, ByteBuffer) -> FullResponseOutcome)? = null,
-    private val shouldParkStream: () -> Boolean = { false },
+    private val softPauseSignal: SoftPauseSignal? = null,
 ) {
     suspend fun download(
         initialResponse: Response? = null,
@@ -72,28 +72,35 @@ internal class SegmentDownloader(
                     if (currentEnd != Long.MAX_VALUE && offset > currentEnd) break
                     if (item.metadata.validator == null) throw UnsafeResumeException("Cannot resume without a resource validator")
                     var restartedFullStream = false
-                    withManagedCallResponse(
-                        call = client.newCall(DownloadHttp.request(item, offset, currentEnd)),
-                        existingResponse = null,
-                        calls = calls,
-                    ) { streamScope ->
-                        val response = streamScope.response
-                        if (onFullResponseOnRange != null &&
-                            DownloadHttp.isSameRepresentationFullResponse(response, item.totalBytes, item.metadata.validator)
-                        ) {
-                            when (onFullResponseOnRange.invoke(streamScope, directBuffer)) {
-                                FullResponseOutcome.HANDLED -> {
-                                    restartedFullStream = true
-                                    return@withManagedCallResponse
+                    if (onFullResponseOnRange != null) {
+                        withManagedCallResponse(
+                            call = client.newCall(DownloadHttp.request(item, offset, currentEnd)),
+                            existingResponse = null,
+                            calls = calls,
+                        ) { streamScope ->
+                            val response = streamScope.response
+                            if (DownloadHttp.isSameRepresentationFullResponse(response, item.totalBytes, item.metadata.validator)) {
+                                when (onFullResponseOnRange.invoke(streamScope, directBuffer)) {
+                                    FullResponseOutcome.HANDLED -> {
+                                        restartedFullStream = true
+                                        return@withManagedCallResponse
+                                    }
+                                    FullResponseOutcome.CLAIMED_BY_OTHER -> throw FullRestartClaimedException()
+                                    FullResponseOutcome.REJECT -> Unit
                                 }
-                                FullResponseOutcome.CLAIMED_BY_OTHER -> throw FullRestartClaimedException()
-                                FullResponseOutcome.REJECT -> Unit
                             }
+                            DownloadHttp.validate(response, offset, currentEnd, item.totalBytes, item.metadata.validator)
+                            onProtocolDetected(response.protocol)
+                            onRangeConfirmed()
+                            stream(response, directBuffer, deadlineNanos)
                         }
-                        DownloadHttp.validate(response, offset, currentEnd, item.totalBytes, item.metadata.validator)
-                        onProtocolDetected(response.protocol)
-                        onRangeConfirmed()
-                        stream(response, directBuffer, deadlineNanos)
+                    } else {
+                        withDownloadResponse(client, DownloadHttp.request(item, offset, currentEnd), calls) { response ->
+                            DownloadHttp.validate(response, offset, currentEnd, item.totalBytes, item.metadata.validator)
+                            onProtocolDetected(response.protocol)
+                            onRangeConfirmed()
+                            stream(response, directBuffer, deadlineNanos)
+                        }
                     }
                     if (restartedFullStream) return
                 }
@@ -193,8 +200,9 @@ internal class SegmentDownloader(
         }
 
         try {
+            val parkSignal = softPauseSignal
             while (true) {
-                if (shouldParkStream()) {
+                if (parkSignal != null && parkSignal.paused) {
                     shutdownAsyncCommitter(rethrowFailure = true)
                     throw StreamParkedException()
                 }
@@ -231,14 +239,12 @@ internal class SegmentDownloader(
                 var softPaused = false
                 var readError: java.io.IOException? = null
                 while (activeBuf.hasRemaining()) {
-                    if (shouldParkStream()) {
-                        softPaused = true
-                        break
-                    }
-                    currentJob?.ensureActive()
-                    if (boundedDeadline && System.nanoTime() >= deadlineNanos) {
-                        hitDeadline = true
-                        break
+                    if (checkSlowFlush || boundedDeadline) {
+                        currentJob?.ensureActive()
+                        if (boundedDeadline && System.nanoTime() >= deadlineNanos) {
+                            hitDeadline = true
+                            break
+                        }
                     }
                     val count = try {
                         source.read(activeBuf)
@@ -252,8 +258,11 @@ internal class SegmentDownloader(
                         eof = true
                         break
                     }
-                    if (count == 0) continue
-                    if (shouldParkStream()) {
+                    if (count == 0) {
+                        currentJob?.ensureActive()
+                        continue
+                    }
+                    if (parkSignal != null && parkSignal.paused) {
                         softPaused = true
                         break
                     }
@@ -331,7 +340,7 @@ internal class SegmentDownloader(
                     }
                     return
                 }
-                if (softPaused || shouldParkStream()) {
+                if (softPaused || (parkSignal != null && parkSignal.paused)) {
                     shutdownAsyncCommitter(rethrowFailure = true)
                     throw StreamParkedException()
                 }
@@ -390,12 +399,19 @@ internal class FullRestartClaimedException : Exception("Another worker claimed f
 internal class StreamParkedException : Exception("Stream parked for lossless pause")
 internal enum class FullResponseOutcome { HANDLED, CLAIMED_BY_OTHER, REJECT }
 
+/** Monomorphic volatile flag so the 8 KiB inner read loop avoids polymorphic lambda/Boolean boxing. */
+internal class SoftPauseSignal {
+    @Volatile var paused: Boolean = false
+}
+
 internal class StreamParkingScope(
     val call: Call,
     val response: Response,
-    private val onDetach: () -> Unit,
 ) {
-    fun detach() = onDetach()
+    @Volatile internal var detached: Boolean = false
+    fun detach() {
+        detached = true
+    }
 }
 
 /**
@@ -600,17 +616,27 @@ internal suspend fun <T> withDownloadResponse(
     request: okhttp3.Request,
     calls: MutableSet<Call>,
     block: suspend (Response) -> T,
-): T = withManagedCallResponse(client.newCall(request), existingResponse = null, calls = calls) { scope ->
-    block(scope.response)
-}
-
-internal suspend fun <T> withDownloadCallResponse(
-    client: OkHttpClient,
-    request: okhttp3.Request,
-    calls: MutableSet<Call>,
-    block: suspend (Call, Response) -> T,
-): T = withManagedCallResponse(client.newCall(request), existingResponse = null, calls = calls) { scope ->
-    block(scope.call, scope.response)
+): T = coroutineScope {
+    val call = client.newCall(request)
+    var finished = false
+    synchronized(calls) { calls.add(call) }
+    val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
+        try {
+            awaitCancellation()
+        } finally {
+            if (!finished) call.cancel()
+        }
+    }
+    try {
+        call.awaitResponse().use { response ->
+            val result = block(response)
+            finished = true
+            result
+        }
+    } finally {
+        synchronized(calls) { calls.remove(call) }
+        cancellation.cancel()
+    }
 }
 
 internal suspend fun <T> withManagedCallResponse(
@@ -619,7 +645,7 @@ internal suspend fun <T> withManagedCallResponse(
     calls: MutableSet<Call>,
     block: suspend (StreamParkingScope) -> T,
 ): T = coroutineScope {
-    var detached = false
+    var scope: StreamParkingScope? = null
     var finished = false
     synchronized(calls) { calls.add(call) }
     // Cancels the socket while a blocking body read is in progress; one lightweight
@@ -628,7 +654,7 @@ internal suspend fun <T> withManagedCallResponse(
         try {
             awaitCancellation()
         } finally {
-            if (!detached && !finished) call.cancel()
+            if (scope?.detached != true && !finished) call.cancel()
         }
     }
     val response = try {
@@ -638,14 +664,14 @@ internal suspend fun <T> withManagedCallResponse(
         cancellation.cancel()
         throw e
     }
-    val scope = StreamParkingScope(call, response) { detached = true }
+    val activeScope = StreamParkingScope(call, response).also { scope = it }
     try {
-        val result = block(scope)
+        val result = block(activeScope)
         finished = true
         result
     } finally {
         synchronized(calls) { calls.remove(call) }
-        if (!detached) {
+        if (!activeScope.detached) {
             response.close()
         }
         cancellation.cancel()

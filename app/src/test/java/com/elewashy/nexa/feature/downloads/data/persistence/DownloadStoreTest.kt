@@ -326,4 +326,23 @@ class DownloadStoreTest {
         assertEquals(0, db.downloadsDao().segmentsFor(1).size)
         assertEquals(1, db.downloadsDao().segmentsFor(2).size)
     }
+
+    @Test
+    fun `event-driven batch loop wakes on markProgress and coalesces writes`() {
+        val item = item(77, DownloadStatus.DOWNLOADING)
+        installProvider(item, downloaded = 42L)
+
+        store.startBatchLoop()
+        repeat(5) { store.markProgress(item.id) }
+
+        val deadline = System.currentTimeMillis() + 3000
+        var persisted = 0L
+        while (System.currentTimeMillis() < deadline) {
+            persisted = kotlinx.coroutines.runBlocking { db.downloadsDao().byId(item.id)?.downloadedBytes ?: 0L }
+            if (persisted == 42L) break
+            Thread.sleep(25)
+        }
+        assertEquals(42L, persisted)
+        assertEquals(1, captureCount.get())
+    }
 }
