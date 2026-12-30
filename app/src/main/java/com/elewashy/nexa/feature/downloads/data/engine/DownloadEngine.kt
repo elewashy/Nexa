@@ -10,7 +10,9 @@ import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Main-thread command ownership; each permit covers the entire task and its cleanup. */
 class DownloadEngine(
@@ -20,7 +22,11 @@ class DownloadEngine(
     private val onMetadata: suspend (DownloadItem, String?) -> Unit = { _, _ -> },
     private val refreshLink: suspend (DownloadItem) -> LinkRefreshResult = { LinkRefreshResult.Unsupported },
     private val bufferSizeBytes: Int = SegmentDownloader.DEFAULT_BUFFER_BYTES,
+    bufferPool: DownloadBufferPool? = null,
 ) {
+    private val resolvedBufferPool = bufferPool ?: DownloadBufferPool.forBufferSize(bufferSizeBytes)
+    private val globalWorkerPermits = Semaphore(resolvedBufferPool.maxGlobalWorkers)
+    private val activeDownloads = AtomicInteger(0)
     private val clientDelegate = lazy {
         OkHttpClient.Builder()
             .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 16 })
@@ -62,8 +68,15 @@ class DownloadEngine(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             previous?.join()
             limiter.withPermit {
-                if (tasks[id] !== task) return@withPermit
-                task.resume(this@launch).join()
+                activeDownloads.incrementAndGet()
+                try {
+                    if (tasks[id] !== task) return@withPermit
+                    task.resume(this@launch).join()
+                } finally {
+                    if (activeDownloads.decrementAndGet() == 0) {
+                        resolvedBufferPool.clear()
+                    }
+                }
             }
         }
         jobs[id] = job
@@ -123,11 +136,23 @@ class DownloadEngine(
 
     fun hasTask(downloadId: Long) = tasks.containsKey(downloadId)
 
+    /** Releases idle pooled buffers under OS memory pressure. */
+    fun trimMemory(level: Int) {
+        resolvedBufferPool.onTrimMemory(level)
+    }
+
+    /** Releases pooled buffers that have remained idle longer than [maxIdleNanos]. */
+    fun trimIdleBuffers(maxIdleNanos: Long = DownloadBufferPool.DEFAULT_IDLE_EVICT_NANOS): Int =
+        resolvedBufferPool.trimIdle(maxIdleNanos)
+
+    internal val cachedBufferCount: Int get() = resolvedBufferPool.cachedCount
+
     fun close() {
         tasks.values.forEach { it.cleanup() }
         tasks.clear()
         jobs.clear()
         scope.cancel()
+        resolvedBufferPool.clear()
         if (clientDelegate.isInitialized()) {
             client.dispatcher.cancelAll()
             client.dispatcher.executorService.shutdown()
@@ -136,9 +161,17 @@ class DownloadEngine(
     }
 
     private fun createTask(item: DownloadItem, restoredSegments: List<PersistedSegment> = emptyList()) =
-        DownloadTask(item, client,
+        DownloadTask(
+            item = item,
+            client = client,
             onProgress = { onProgress(it.item) },
             onStatusChange = { task, status -> onStatusChange(task.item, status) },
-            restoredSegments = restoredSegments, bandwidthLimiter = bandwidth, onMetadata = onMetadata, refreshLink = refreshLink,
-            bufferSizeBytes = bufferSizeBytes)
+            restoredSegments = restoredSegments,
+            bandwidthLimiter = bandwidth,
+            onMetadata = onMetadata,
+            refreshLink = refreshLink,
+            bufferSizeBytes = resolvedBufferPool.bufferSize,
+            bufferPool = resolvedBufferPool,
+            globalWorkerPermits = globalWorkerPermits,
+        )
 }

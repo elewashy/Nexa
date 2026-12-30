@@ -2,7 +2,9 @@ package com.elewashy.nexa.feature.downloads.data
 
 import android.os.SystemClock
 import android.app.Service
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.content.Intent
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
@@ -153,13 +155,11 @@ class DownloadRepositoryImpl @Inject constructor(
     private val restoredSegmentCache = ConcurrentHashMap<Long, List<PersistedSegment>>()
 
     private val engine: DownloadEngine by lazy {
+        val pool = com.elewashy.nexa.feature.downloads.data.engine.DownloadBufferPool.forAndroidContext(context)
         DownloadEngine(
             maxConcurrentDownloads = 3,
-            bufferSizeBytes = if ((context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true) {
-                64 * 1024
-            } else {
-                com.elewashy.nexa.feature.downloads.data.engine.SegmentDownloader.DEFAULT_BUFFER_BYTES
-            },
+            bufferSizeBytes = pool.bufferSize,
+            bufferPool = pool,
             refreshLink = { item ->
                 refreshDownloadLink?.invoke(item)
                     ?: LinkRefreshResult.Unsupported
@@ -190,7 +190,28 @@ class DownloadRepositoryImpl @Inject constructor(
                     emit(force = true)
                 }
             }
-        ).also { Log.d(TAG, "Download engine initialised") }
+        ).also { createdEngine ->
+            try {
+                (context.applicationContext ?: context).registerComponentCallbacks(
+                    object : ComponentCallbacks2 {
+                        override fun onTrimMemory(level: Int) {
+                            createdEngine.trimMemory(level)
+                        }
+
+                        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+                        @Deprecated("Deprecated in Android API 34")
+                        @Suppress("DEPRECATION")
+                        override fun onLowMemory() {
+                            createdEngine.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+                        }
+                    },
+                )
+            } catch (_: Exception) {
+                // Non-fatal in minimal test contexts where component callbacks are unavailable.
+            }
+            Log.d(TAG, "Download engine initialised (buf=${pool.bufferSize}, maxGlobalWorkers=${pool.maxGlobalWorkers})")
+        }
     }
 
     // ── Service binding (for foreground lifecycle only) ───────────────

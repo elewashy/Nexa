@@ -24,18 +24,33 @@ internal class SegmentDownloader(
     private val bufferSize: Int = DEFAULT_BUFFER_BYTES,
     private val retryBaseDelayMillis: Long = DEFAULT_RETRY_BASE_DELAY_MILLIS,
     private val onRangeConfirmed: () -> Unit = {},
+    private val bufferPool: DownloadBufferPool? = null,
 ) {
-    suspend fun download(initialResponse: Response? = null, deadlineNanos: Long = Long.MAX_VALUE) {
+    suspend fun download(
+        initialResponse: Response? = null,
+        deadlineNanos: Long = Long.MAX_VALUE,
+        sharedBuffer: ByteBuffer? = null,
+    ) {
+        if (sharedBuffer != null) {
+            runWithBuffer(initialResponse, deadlineNanos, sharedBuffer)
+        } else if (bufferPool != null) {
+            bufferPool.useBuffer { pooled -> runWithBuffer(initialResponse, deadlineNanos, pooled) }
+        } else {
+            val directBuffer = ByteBuffer.allocateDirect(bufferSize.coerceAtLeast(MIN_BUFFER_BYTES))
+            runWithBuffer(initialResponse, deadlineNanos, directBuffer)
+        }
+    }
+
+    private suspend fun runWithBuffer(
+        initialResponse: Response?,
+        deadlineNanos: Long,
+        directBuffer: ByteBuffer,
+    ) {
         var first = initialResponse
         var attempt = 0
         // Consecutive failures reset once the segment makes meaningful progress, so a long
         // transfer on a flaky link is not abandoned after five total interruptions.
         var lastFailureOffset = segment.currentOffset
-        // Direct buffer eliminates the extra JVM-heap-to-direct copy inside FileChannel.write
-        // and lets Conscrypt/BoringSSL hash directly from native memory. Okio returns at most
-        // 8 KiB per read(ByteBuffer), so the stream loop fills this buffer across several reads
-        // before issuing one positional write, one digest update, and one progress tick.
-        val directBuffer = ByteBuffer.allocateDirect(bufferSize.coerceAtLeast(MIN_BUFFER_BYTES))
         while (true) {
             coroutineContext.ensureActive()
             try {
@@ -86,6 +101,8 @@ internal class SegmentDownloader(
         synchronized(stateLock) { segment.status = SegmentStatus.DOWNLOADING }
         val source = response.body.source()
         val boundedDeadline = deadlineNanos != Long.MAX_VALUE
+        val capacity = buffer.capacity()
+        var lastFlushNanos = System.nanoTime()
         while (true) {
             coroutineContext.ensureActive()
             val remaining = segment.remainingBytes
@@ -95,13 +112,25 @@ internal class SegmentDownloader(
                 }
                 return
             }
+            val activeLimit = limiter.currentLimitBytesPerSecond
+            val batchTarget = if (activeLimit > 0L) {
+                (activeLimit / 4L)
+                    .coerceIn(MIN_BUFFER_BYTES.toLong(), minOf(capacity, THROTTLED_BATCH_BYTES).toLong())
+                    .toInt()
+            } else {
+                capacity
+            }
             buffer.clear()
-            buffer.limit(minOf(buffer.capacity().toLong(), remaining).toInt())
+            buffer.limit(minOf(batchTarget.toLong(), remaining).toInt())
             var eof = false
+            var hitDeadline = false
             var readError: java.io.IOException? = null
             while (buffer.hasRemaining()) {
                 coroutineContext.ensureActive()
-                if (boundedDeadline && System.nanoTime() >= deadlineNanos) break
+                if (boundedDeadline && System.nanoTime() >= deadlineNanos) {
+                    hitDeadline = true
+                    break
+                }
                 val count = try {
                     source.read(buffer)
                 } catch (e: java.io.IOException) {
@@ -115,19 +144,26 @@ internal class SegmentDownloader(
                     break
                 }
                 if (count == 0) continue
-                // When a limit is active, pace each small read so the buffer never bursts
-                // above the configured rate; otherwise this is a single volatile check.
-                limiter.throttle(count)
+                // On slow links, flush promptly once the time-slice elapses so UI progress,
+                // pause responsiveness, and speed reporting stay smooth without waiting to
+                // fill a full 128 KiB batch.
+                if (buffer.position() >= MIN_BUFFER_BYTES &&
+                    System.nanoTime() - lastFlushNanos >= SLOW_FLUSH_INTERVAL_NANOS
+                ) {
+                    break
+                }
             }
             val filled = buffer.position()
             if (filled > 0) {
                 // Ranges never change while a worker runs, so disk I/O and per-segment hashing
-                // need no task-wide lock.
+                // need no task-wide lock. Commit bytes before throttling so pause/cancel during
+                // rate-limit sleep never discards received bytes.
                 val position = segment.currentOffset
                 buffer.flip()
                 writer.writeAt(position, buffer)
                 buffer.rewind()
                 segment.updateDigestAndAdvance(buffer, filled)
+                lastFlushNanos = System.nanoTime()
                 onProgress(filled.toLong())
             }
             if (readError != null) throw readError
@@ -141,7 +177,7 @@ internal class SegmentDownloader(
                 }
                 return
             }
-            if (boundedDeadline && System.nanoTime() >= deadlineNanos) {
+            if (hitDeadline || (boundedDeadline && System.nanoTime() >= deadlineNanos)) {
                 // Time-bounded throughput probe: stop at a chunk boundary and hand the
                 // unread remainder of this response to the next worker.
                 synchronized(stateLock) {
@@ -149,6 +185,9 @@ internal class SegmentDownloader(
                     segment.status = SegmentStatus.COMPLETED
                 }
                 return
+            }
+            if (filled > 0 && limiter.isLimited && segment.hasRemainingBytes) {
+                limiter.throttle(filled)
             }
         }
     }
@@ -164,6 +203,8 @@ internal class SegmentDownloader(
     companion object {
         const val DEFAULT_BUFFER_BYTES = 128 * 1024
         const val MIN_BUFFER_BYTES = 8 * 1024
+        const val THROTTLED_BATCH_BYTES = 32 * 1024
+        const val SLOW_FLUSH_INTERVAL_NANOS = 150_000_000L
         const val DEFAULT_RETRY_BASE_DELAY_MILLIS = 500L
         const val MAX_ATTEMPTS = 5
         const val RETRY_PROGRESS_RESET_BYTES = 256 * 1024L

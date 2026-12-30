@@ -11,6 +11,8 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Semaphore
 import kotlin.coroutines.coroutineContext
 
 class DownloadTask(
@@ -24,6 +26,8 @@ class DownloadTask(
     private val refreshLink: suspend (DownloadItem) -> LinkRefreshResult = { LinkRefreshResult.Unsupported },
     private val retryBaseDelayMillis: Long = SegmentDownloader.DEFAULT_RETRY_BASE_DELAY_MILLIS,
     private val bufferSizeBytes: Int = SegmentDownloader.DEFAULT_BUFFER_BYTES,
+    bufferPool: DownloadBufferPool? = null,
+    globalWorkerPermits: Semaphore? = null,
 ) {
     companion object {
         const val ERROR_FINALIZE_FAILED = "ERR_DOWNLOAD_FINALIZE_FAILED"
@@ -60,6 +64,10 @@ class DownloadTask(
     }
 
     data class ProgressSnapshot(val downloadedBytes: Long, val totalBytes: Long, val segments: List<PersistedSegment>)
+    private val ownsBufferPool = bufferPool == null
+    private val resolvedBufferPool = bufferPool ?: DownloadBufferPool.forBufferSize(bufferSizeBytes)
+    private val resolvedGlobalPermits = globalWorkerPermits ?: Semaphore(resolvedBufferPool.maxGlobalWorkers)
+    private val maxWorkersPerDownload = resolvedBufferPool.maxWorkersPerDownload
     private val stateLock = Any()
     private val calls = mutableSetOf<Call>()
     private var segments = emptyList<DownloadSegment>()
@@ -155,6 +163,9 @@ class DownloadTask(
                 item.downloadSpeedBytesPerSecond = 0
                 if (item.status == DownloadStatus.FAILED || item.status == DownloadStatus.COMPLETED) {
                     closeAllSegmentHashers()
+                }
+                if (ownsBufferPool) {
+                    resolvedBufferPool.clear()
                 }
                 try { writer?.close() } finally { writer = null }
             }
@@ -287,7 +298,12 @@ class DownloadTask(
                 val remainder = if (fast) {
                     SegmentPlan.createSingleSegment(total - sampledBytes, startOffset = sampledBytes, startId = 1)
                 } else {
-                    SegmentPlan.createSegments(total - sampledBytes, startOffset = sampledBytes, startId = 1)
+                    SegmentPlan.createSegments(
+                        totalSize = total - sampledBytes,
+                        startOffset = sampledBytes,
+                        startId = 1,
+                        maxSegments = maxWorkersPerDownload,
+                    )
                 }
                 synchronized(stateLock) {
                     placeholder.close()
@@ -325,37 +341,74 @@ class DownloadTask(
                     toCancel.forEach { it.cancel() }
                 }
             }
-            coroutineScope {
-                activeSegments.forEachIndexed { index, segment ->
-                    val job = launch {
+            val confirmRange: () -> Unit = {
+                if (rangeConfirmed.compareAndSet(false, true)) {
+                    maybeCloseInitialResponse()
+                }
+            }
+            if (activeSegments.isNotEmpty()) {
+                val initialSegment = activeSegments.first()
+                val rangeQueue = ConcurrentLinkedQueue(activeSegments.drop(1))
+                val extraWorkersDesired = minOf(rangeQueue.size, (maxWorkersPerDownload - 1).coerceAtLeast(0))
+                coroutineScope {
+                    // Worker 0 always runs so every active download makes forward progress even
+                    // when global worker permits are saturated by concurrent downloads.
+                    val primaryPermit = resolvedGlobalPermits.tryAcquire()
+                    launch {
                         try {
-                            worker(
-                                segment,
-                                output,
-                                run,
-                                onRangeConfirmed = if (index == 0) {
-                                    {}
-                                } else {
-                                    {
-                                        if (rangeConfirmed.compareAndSet(false, true)) {
-                                            maybeCloseInitialResponse()
-                                        }
-                                    }
-                                },
-                            ).download(if (index == 0) response else null)
-                            if (index == 0) {
+                            resolvedBufferPool.useBuffer { sharedBuf ->
+                                worker(initialSegment, output, run).download(
+                                    initialResponse = response,
+                                    sharedBuffer = sharedBuf,
+                                )
                                 initialWorkerDone.set(true)
                                 maybeCloseInitialResponse()
+                                while (!rangeRefused.get()) {
+                                    val nextSeg = rangeQueue.poll() ?: break
+                                    try {
+                                        worker(nextSeg, output, run, onRangeConfirmed = confirmRange)
+                                            .download(sharedBuffer = sharedBuf)
+                                    } catch (e: UnsafeResumeException) {
+                                        if (rangeConfirmed.get()) throw e
+                                        triggerRangeRefusal()
+                                        break
+                                    } catch (e: HttpDownloadException) {
+                                        if (e.retryable || rangeConfirmed.get()) throw e
+                                        triggerRangeRefusal()
+                                        break
+                                    }
+                                }
                             }
-                        } catch (e: UnsafeResumeException) {
-                            if (index == 0 || rangeConfirmed.get()) throw e
-                            triggerRangeRefusal()
-                        } catch (e: HttpDownloadException) {
-                            if (index == 0 || e.retryable || rangeConfirmed.get()) throw e
-                            triggerRangeRefusal()
+                        } finally {
+                            if (primaryPermit) resolvedGlobalPermits.release()
                         }
                     }
-                    if (index > 0) {
+
+                    repeat(extraWorkersDesired) {
+                        if (!resolvedGlobalPermits.tryAcquire()) return@repeat
+                        val job = launch {
+                            try {
+                                resolvedBufferPool.useBuffer { sharedBuf ->
+                                    while (!rangeRefused.get()) {
+                                        val seg = rangeQueue.poll() ?: break
+                                        try {
+                                            worker(seg, output, run, onRangeConfirmed = confirmRange)
+                                                .download(sharedBuffer = sharedBuf)
+                                        } catch (e: UnsafeResumeException) {
+                                            if (rangeConfirmed.get()) throw e
+                                            triggerRangeRefusal()
+                                            return@useBuffer
+                                        } catch (e: HttpDownloadException) {
+                                            if (e.retryable || rangeConfirmed.get()) throw e
+                                            triggerRangeRefusal()
+                                            return@useBuffer
+                                        }
+                                    }
+                                }
+                            } finally {
+                                resolvedGlobalPermits.release()
+                            }
+                        }
                         synchronized(rangeJobs) {
                             if (rangeRefused.get()) job.cancel() else rangeJobs.add(job)
                         }
@@ -406,8 +459,28 @@ class DownloadTask(
         val output = SegmentFileWriter(partFile.path, item.totalBytes)
         writer = output
         updateStatus(DownloadStatus.DOWNLOADING, run)
-        coroutineScope {
-            segments.filter { it.hasRemainingBytes }.forEach { segment -> launch { worker(segment, output, run).download() } }
+        val pending = synchronized(stateLock) { segments.filter { it.hasRemainingBytes } }
+        if (pending.isNotEmpty()) {
+            val queue = ConcurrentLinkedQueue(pending)
+            val workerCount = minOf(pending.size, maxWorkersPerDownload)
+            coroutineScope {
+                repeat(workerCount) { idx ->
+                    val acquired = resolvedGlobalPermits.tryAcquire()
+                    if (idx > 0 && !acquired) return@repeat
+                    launch {
+                        try {
+                            resolvedBufferPool.useBuffer { sharedBuf ->
+                                while (true) {
+                                    val segment = queue.poll() ?: break
+                                    worker(segment, output, run).download(sharedBuffer = sharedBuf)
+                                }
+                            }
+                        } finally {
+                            if (acquired) resolvedGlobalPermits.release()
+                        }
+                    }
+                }
+            }
         }
         finalize(output, run)
     }
@@ -471,20 +544,21 @@ class DownloadTask(
     ) {
         val hasher = Sha256SegmentHasher()
         try {
-            val buffer = java.nio.ByteBuffer.allocateDirect(64 * 1024)
-            var position = segment.startByte
-            var remaining = segment.downloadedBytes
-            while (remaining > 0) {
-                coroutineContext.ensureActive()
-                buffer.clear()
-                buffer.limit(minOf(buffer.capacity().toLong(), remaining).toInt())
-                val read = channel.read(buffer, position)
-                if (read < 0) throw UnsafeResumeException("Partial file is shorter than saved progress")
-                if (read == 0) continue
-                buffer.flip()
-                hasher.update(buffer)
-                position += read
-                remaining -= read
+            resolvedBufferPool.useBuffer { buffer ->
+                var position = segment.startByte
+                var remaining = segment.downloadedBytes
+                while (remaining > 0) {
+                    coroutineContext.ensureActive()
+                    buffer.clear()
+                    buffer.limit(minOf(buffer.capacity().toLong(), remaining).toInt())
+                    val read = channel.read(buffer, position)
+                    if (read < 0) throw UnsafeResumeException("Partial file is shorter than saved progress")
+                    if (read == 0) continue
+                    buffer.flip()
+                    hasher.update(buffer)
+                    position += read
+                    remaining -= read
+                }
             }
             val actual = hasher.checksum() ?: throw IOException("Unable to compute segment checksum")
             if (actual != expected) throw UnsafeResumeException("Saved partial bytes failed integrity validation")
@@ -597,20 +671,21 @@ class DownloadTask(
                         val expected = state.sha256
                             ?: throw UnsafeResumeException("Saved partial bytes have no integrity checkpoint")
                         val digest = java.security.MessageDigest.getInstance("SHA-256")
-                        val buffer = java.nio.ByteBuffer.allocateDirect(64 * 1024)
-                        var position = state.startByte
-                        var remaining = state.downloadedBytes
-                        while (remaining > 0) {
-                            coroutineContext.ensureActive()
-                            buffer.clear()
-                            buffer.limit(minOf(buffer.capacity().toLong(), remaining).toInt())
-                            val read = channel.read(buffer, position)
-                            if (read < 0) throw java.io.EOFException("Saved partial file truncated")
-                            if (read == 0) continue
-                            buffer.flip()
-                            digest.update(buffer)
-                            position += read
-                            remaining -= read
+                        resolvedBufferPool.useBuffer { buffer ->
+                            var position = state.startByte
+                            var remaining = state.downloadedBytes
+                            while (remaining > 0) {
+                                coroutineContext.ensureActive()
+                                buffer.clear()
+                                buffer.limit(minOf(buffer.capacity().toLong(), remaining).toInt())
+                                val read = channel.read(buffer, position)
+                                if (read < 0) throw java.io.EOFException("Saved partial file truncated")
+                                if (read == 0) continue
+                                buffer.flip()
+                                digest.update(buffer)
+                                position += read
+                                remaining -= read
+                            }
                         }
                         val checksum = Sha256SegmentHasher.formatHex(
                             (digest.clone() as java.security.MessageDigest).digest(),
@@ -639,9 +714,10 @@ class DownloadTask(
         stateLock,
         { progress(run) },
         calls,
-        bufferSize = bufferSizeBytes,
+        bufferSize = resolvedBufferPool.bufferSize,
         retryBaseDelayMillis = retryBaseDelayMillis,
         onRangeConfirmed = onRangeConfirmed,
+        bufferPool = resolvedBufferPool,
     )
 
     private fun progress(run: Run) {

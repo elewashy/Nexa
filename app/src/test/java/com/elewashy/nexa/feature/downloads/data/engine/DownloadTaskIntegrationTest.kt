@@ -481,6 +481,101 @@ class DownloadTaskIntegrationTest {
         } finally { server.stop(0) }
     }
 
+    @Test fun `slow stream flushes progress promptly via slow-flush timer`() = runBlocking {
+        // Sends 8 KiB every 80 ms (~100 KiB/s, total 64 KiB < 128 KiB buffer).
+        // Without a slow-flush timer, zero bytes would be committed until the entire 64 KiB finished (~640 ms).
+        val slowPayload = ByteArray(64 * 1024) { (it * 5).toByte() }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool { r -> Thread(r).apply { isDaemon = true } }
+        server.createContext("/slow") { exchange ->
+            exchange.responseHeaders.add("ETag", "\"slow1\"")
+            exchange.sendResponseHeaders(200, slowPayload.size.toLong())
+            try {
+                exchange.responseBody.use { out ->
+                    var pos = 0
+                    while (pos < slowPayload.size) {
+                        val n = minOf(8 * 1024, slowPayload.size - pos)
+                        out.write(slowPayload, pos, n)
+                        out.flush()
+                        pos += n
+                        Thread.sleep(80)
+                    }
+                }
+            } catch (_: java.io.IOException) { }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val output = File(temp.newFolder(), "slow.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/slow", "slow.bin", output.path)
+            val intermediateBytes = CopyOnWriteArrayList<Long>()
+            val done = CompletableDeferred<DownloadStatus>()
+            val task = DownloadTask(
+                item = item,
+                client = OkHttpClient(),
+                onProgress = { t -> intermediateBytes.add(t.item.downloadedBytes) },
+                onStatusChange = { _, status ->
+                    if (status == DownloadStatus.COMPLETED || status == DownloadStatus.FAILED) done.complete(status)
+                },
+            )
+            task.start(this)
+            assertEquals(DownloadStatus.COMPLETED, withTimeout(15_000) { done.await() })
+            assertArrayEquals(slowPayload, output.readBytes())
+            assertTrue(
+                "Expected at least one partial progress tick before 64 KiB completion (ticks=$intermediateBytes)",
+                intermediateBytes.any { it in 1L until slowPayload.size.toLong() },
+            )
+        } finally { server.stop(0) }
+    }
+
+    @Test fun `low-RAM pool caps parallel ranges and retains zero idle buffers after task completion`() = runBlocking {
+        val largePayload = ByteArray(16 * 1024 * 1024) { (it * 13).toByte() }
+        val requestCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool { r -> Thread(r).apply { isDaemon = true } }
+        server.createContext("/file") { exchange ->
+            requestCount.incrementAndGet()
+            val range = exchange.requestHeaders.getFirst("Range")
+            exchange.responseHeaders.add("ETag", "\"lowram\"")
+            exchange.responseHeaders.add("Accept-Ranges", "bytes")
+            val matched = range?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+            val start = matched?.groupValues?.get(1)?.toInt() ?: 0
+            val end = matched?.groupValues?.get(2)?.toInt() ?: largePayload.lastIndex
+            val partial = matched != null
+            if (partial) exchange.responseHeaders.add("Content-Range", "bytes $start-$end/${largePayload.size}")
+            exchange.sendResponseHeaders(if (partial) 206 else 200, (end - start + 1).toLong())
+            try {
+                exchange.responseBody.use { out ->
+                    var pos = start
+                    while (pos <= end) {
+                        val n = minOf(32 * 1024, end - pos + 1)
+                        out.write(largePayload, pos, n)
+                        pos += n
+                        if (pos - start < 256 * 1024) Thread.sleep(1) // Slow enough during probe to trigger split
+                    }
+                }
+            } catch (_: java.io.IOException) { }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val lowRamPool = DownloadBufferPool.forDeviceProfile(
+                isLowRamDevice = true,
+                totalRamBytes = 2L * 1024 * 1024 * 1024,
+            )
+            val output = File(temp.newFolder(), "lowram.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/file", "lowram.bin", output.path)
+            val task = DownloadTask(item = item, client = OkHttpClient(), bufferPool = lowRamPool)
+            withTimeout(20_000) { task.start(this@runBlocking).join() }
+            assertEquals(DownloadStatus.COMPLETED, item.status)
+            assertArrayEquals(largePayload, output.readBytes())
+            assertTrue("Low-RAM pool must cap requests to <= 4 (was ${requestCount.get()})", requestCount.get() <= 4)
+            assertTrue("Shared pool caches at most maxPooledBuffers", lowRamPool.cachedCount <= lowRamPool.maxPooledBuffers)
+            lowRamPool.clear()
+            assertEquals(0, lowRamPool.cachedCount)
+        } finally { server.stop(0) }
+    }
+
     /** Raw HTTP/1.1 server that closes each connection after at most [maxChunkPerResponse] bytes. */
     private class CuttingServer(
         private val body: ByteArray,
