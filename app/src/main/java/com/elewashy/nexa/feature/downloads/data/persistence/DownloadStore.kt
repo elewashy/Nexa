@@ -402,6 +402,29 @@ class DownloadStore @Inject constructor(
 // ── Entity ↔ domain mapping ─────────────────────────────────────────────
 
 private val metadataJson = com.google.gson.Gson()
+private val metadataJsonLock = Any()
+private val metadataJsonCache = object : LinkedHashMap<com.elewashy.nexa.feature.downloads.domain.model.DownloadMetadata, String>(32, 0.75f, true) {
+    override fun removeEldestEntry(
+        eldest: MutableMap.MutableEntry<com.elewashy.nexa.feature.downloads.domain.model.DownloadMetadata, String>?,
+    ): Boolean = size > 32
+}
+
+private fun serializeMetadata(
+    metadata: com.elewashy.nexa.feature.downloads.domain.model.DownloadMetadata?,
+): String {
+    // Legacy Gson-deserialized DownloadMetadata can leave non-null fields null via Unsafe.
+    if (metadata == null || (metadata.headers as Map<*, *>?) == null || (metadata.method as String?) == null) {
+        return metadataJson.toJson(metadata)
+    }
+    synchronized(metadataJsonLock) {
+        metadataJsonCache[metadata]?.let { return it }
+    }
+    val json = metadataJson.toJson(metadata)
+    synchronized(metadataJsonLock) {
+        metadataJsonCache[metadata] = json
+    }
+    return json
+}
 
 fun DownloadItem.toEntity(status: DownloadStatus = this.status): DownloadEntity {
     // Gson-based legacy documents bypass constructors. Reference-typed fields
@@ -428,7 +451,7 @@ fun DownloadItem.toEntity(status: DownloadStatus = this.status): DownloadEntity 
         createdAt = createdAt,
         wasWaitingForNetwork = wasWaitingForNetwork,
         errorMessage = errorMessage,
-        requestMetadata = metadataJson.toJson(metadata),
+        requestMetadata = serializeMetadata(metadata),
     )
 }
 

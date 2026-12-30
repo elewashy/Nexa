@@ -327,7 +327,7 @@ internal class SegmentDownloader(
                             readOffset = segment.currentOffset
                             val asyncCommitter = AsyncBatchCommitter(writer, segment, onProgress, extras)
                             committer = asyncCommitter
-                            commitJob = CoroutineScope(Dispatchers.IO).launch {
+                            commitJob = asyncCommitScope.launch {
                                 asyncCommitter.runLoop()
                             }
                         }
@@ -392,6 +392,7 @@ internal class SegmentDownloader(
         private const val ASYNC_COMMIT_EXTRA_BUFFERS = 3
         private const val ASYNC_COMMIT_TRIGGER_NANOS = 2_000_000L
         private const val ASYNC_COMMIT_MIN_REMAINING_BYTES = 4L * 1024 * 1024
+        private val asyncCommitScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         const val DEFAULT_RETRY_BASE_DELAY_MILLIS = 500L
         const val MAX_ATTEMPTS = 5
         const val RETRY_PROGRESS_RESET_BYTES = 256 * 1024L

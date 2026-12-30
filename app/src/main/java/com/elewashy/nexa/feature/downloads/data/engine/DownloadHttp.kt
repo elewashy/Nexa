@@ -29,21 +29,28 @@ internal object DownloadHttp {
     private const val POSIX_EDQUOT = 122
 
     fun request(item: DownloadItem, start: Long? = null, end: Long? = null): Request {
-        val builder = Request.Builder().url(item.metadata.resolvedUrl ?: item.url)
-            .tag(okhttp3.HttpUrl::class.java, item.url.toHttpUrl())
-        require(item.metadata.method == "GET") { "WebView request body is unavailable; refusing to replay ${item.metadata.method} as GET" }
-        item.metadata.headers.forEach { (name, value) -> builder.addHeader(name, value) }
+        val metadata = item.metadata
+        require(metadata.method == "GET") { "WebView request body is unavailable; refusing to replay ${metadata.method} as GET" }
+        val source = item.url.toHttpUrl()
+        val resolved = metadata.resolvedUrl
+        val target = if (resolved == null || resolved == item.url) source else resolved.toHttpUrl()
+        val builder = Request.Builder().url(target)
+            .tag(okhttp3.HttpUrl::class.java, source)
+        val headers = metadata.headers
+        if (headers.isNotEmpty()) {
+            headers.forEach { (name, value) -> builder.addHeader(name, value) }
+        }
         fun fallback(name: String, value: String?) {
-            if (value != null && item.metadata.headers.keys.none { it.equals(name, true) }) builder.header(name, value)
+            if (value != null && (headers.isEmpty() || headers.keys.none { it.equals(name, true) })) {
+                builder.header(name, value)
+            }
         }
         fallback("User-Agent", item.userAgent)
         fallback("Referer", item.referer)
         fallback("Origin", item.origin)
         fallback("Cookie", item.cookies)
         // Range positions refer to the identity representation, not a compressed wire body.
-        val source = item.url.toHttpUrl()
-        val target = (item.metadata.resolvedUrl ?: item.url).toHttpUrl()
-        if (source.scheme != target.scheme || source.host != target.host || source.port != target.port) {
+        if (source !== target && (source.scheme != target.scheme || source.host != target.host || source.port != target.port)) {
             builder.removeHeader("Authorization").removeHeader("Cookie").removeHeader("Proxy-Authorization")
         }
         builder.header("Accept-Encoding", "identity")
@@ -54,7 +61,7 @@ internal object DownloadHttp {
             .removeHeader("Transfer-Encoding")
         if (start != null) {
             builder.header("Range", "bytes=$start-${end ?: ""}")
-            item.metadata.validator?.let { builder.header("If-Range", it) }
+            metadata.validator?.let { builder.header("If-Range", it) }
         }
         return builder.get().build()
     }

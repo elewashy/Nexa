@@ -454,9 +454,18 @@ class DownloadTask(
                 maxWorkersPerDownload
             }
             val canSplit = total >= 1024 * 1024 && item.metadata.validator != null && response.header("Accept-Ranges").equals("bytes", true)
+            val sampleCap = 256 * 1024L
+            val initialProbeSegments = if (canSplit) {
+                listOf(
+                    DownloadSegment(0, 0, sampleCap - 1),
+                    DownloadSegment(1, sampleCap, total - 1),
+                )
+            } else {
+                SegmentPlan.createSingleSegment(total)
+            }
             synchronized(stateLock) {
                 segments.forEach(DownloadSegment::close)
-                segments = SegmentPlan.createSingleSegment(total)
+                segments = initialProbeSegments
                 item.downloadedBytes = 0
             }
             speedTracker.reset(0L)
@@ -471,13 +480,8 @@ class DownloadTask(
             var firstActiveSegment: DownloadSegment? = null
             resolvedBufferPool.useBuffer { primaryBuf ->
                 if (canSplit) {
-                    val sampleCap = 256 * 1024L
-                    val sample = DownloadSegment(0, 0, sampleCap - 1)
-                    val placeholder = DownloadSegment(1, sampleCap, total - 1)
-                    synchronized(stateLock) {
-                        segments.forEach(DownloadSegment::close)
-                        segments = listOf(sample, placeholder)
-                    }
+                    val sample = initialProbeSegments[0]
+                    val placeholder = initialProbeSegments[1]
                     val started = System.nanoTime()
                     // Time-bounded probe: a fast link finishes 256 KiB in a few ms, while a slow
                     // link stops after the budget and still gets parallel ranges immediately.
@@ -491,8 +495,9 @@ class DownloadTask(
                     val sampledRate = sampledBytes.toDouble() * 1_000_000_000.0 / elapsed
                     val activeLimit = bandwidthLimiter.currentLimitBytesPerSecond
                     val limitSaturated = activeLimit > 0L && sampledRate >= activeLimit * LIMIT_SATURATION_RATIO
+                    val cannotBeneficiallySplit = (total - sampledBytes) < SegmentPlan.MIN_SPLIT_BYTES || effectiveMaxWorkers <= 1
                     val singleStreamSufficient = sampledBytes > 0L &&
-                        (sampledRate >= FAST_SINGLE_STREAM_BYTES_PER_SECOND || limitSaturated)
+                        (sampledRate >= FAST_SINGLE_STREAM_BYTES_PER_SECOND || limitSaturated || cannotBeneficiallySplit)
                     if (singleStreamSufficient) {
                         // Extend the probe segment directly to cover the full file, reusing its
                         // live native BLAKE3 hasher and avoiding a second segment/worker setup.
