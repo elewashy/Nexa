@@ -998,12 +998,13 @@ class DownloadTaskIntegrationTest {
     }
 
     @Test fun `low ram buffer pool skips async commit and completes fast transfer with bounded buffers`() = runBlocking {
-        val data = ByteArray(4 * 1024 * 1024) { ((it * 61) xor (it ushr 7)).toByte() }
+        // 6 MiB single-stream (> ASYNC_COMMIT_MIN_REMAINING_BYTES = 4 MiB) deterministically enters
+        // the allowAsyncCommit=true path so the test verifies low-RAM pool skips async commit.
+        val data = ByteArray(6 * 1024 * 1024) { ((it * 61) xor (it ushr 7)).toByte() }
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.executor = Executors.newCachedThreadPool()
         server.createContext("/lowram") { exchange ->
             exchange.responseHeaders.add("ETag", "\"lowram-v1\"")
-            exchange.responseHeaders.add("Accept-Ranges", "bytes")
             exchange.sendResponseHeaders(200, data.size.toLong())
             try {
                 exchange.responseBody.use { out -> out.write(data); out.flush() }

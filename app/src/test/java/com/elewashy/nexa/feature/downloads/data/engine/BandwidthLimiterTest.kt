@@ -53,4 +53,24 @@ class BandwidthLimiterTest {
         assertTrue("Expected aggregate pacing >= 350ms, was ${elapsedMs}ms", elapsedMs >= 350L)
         assertTrue("Expected aggregate pacing < 1500ms, was ${elapsedMs}ms", elapsedMs < 1_500L)
     }
+
+    @Test
+    fun highRateLimitDeliversAccurateThroughputWithoutTimerOvershootLoss() = runBlocking {
+        val rate = 10L * 1024L * 1024L // 10 MiB/s
+        val limiter = BandwidthLimiter(initialBytesPerSecond = rate)
+        val chunk = 128 * 1024
+        val chunks = 64 // 8 MiB -> expected ~800 ms
+        val startNanos = System.nanoTime()
+        repeat(chunks) { limiter.throttleAfter(chunk) }
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000.0
+        val achievedMiBs = (8.0 * 1000.0) / elapsedMs
+        assertTrue(
+            "Expected >= 9.0 MiB/s on 10 MiB/s cap, got ${"%.2f".format(achievedMiBs)} MiB/s (${elapsedMs}ms)",
+            achievedMiBs >= 9.0,
+        )
+        assertTrue(
+            "Expected <= 10.6 MiB/s on 10 MiB/s cap, got ${"%.2f".format(achievedMiBs)} MiB/s (${elapsedMs}ms)",
+            achievedMiBs <= 10.6,
+        )
+    }
 }

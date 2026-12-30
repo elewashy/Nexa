@@ -2,6 +2,7 @@ package com.elewashy.nexa.feature.downloads.data.engine
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlin.math.max
@@ -31,14 +32,13 @@ class BandwidthLimiter(initialBytesPerSecond: Long = 0L) {
             if (bytesPerSecond == sanitized) return
             bytesPerSecond = sanitized
             generation++
-            nextAvailableNanos = if (sanitized == 0L) 0L else System.nanoTime()
+            nextAvailableNanos = 0L
             previousSignal = limitChangedSignal
             limitChangedSignal = CompletableDeferred()
         }
         previousSignal.complete(Unit)
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun throttle(bytes: Int) = pace(bytes, waitForSlotEnd = false)
 
     /**
@@ -47,7 +47,6 @@ class BandwidthLimiter(initialBytesPerSecond: Long = 0L) {
      * Eliminates initial burst overshoot while ensuring pause/cancel during sleep never discards
      * bytes already read from the socket.
      */
-    @OptIn(ExperimentalCoroutinesApi::class)
     internal suspend fun throttleAfter(bytes: Int) = pace(bytes, waitForSlotEnd = true)
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -66,7 +65,7 @@ class BandwidthLimiter(initialBytesPerSecond: Long = 0L) {
                     return
                 }
                 val now = System.nanoTime()
-                val ahead = nextAvailableNanos - now
+                val ahead = if (nextAvailableNanos == 0L) 0L else nextAvailableNanos - now
                 if (ahead > MAX_RESERVE_AHEAD_NANOS) {
                     // Queue is already backed up far ahead; wait briefly without over-committing
                     // future slots so cancelled workers do not strand bandwidth.
@@ -74,7 +73,14 @@ class BandwidthLimiter(initialBytesPerSecond: Long = 0L) {
                     observedGen = generation
                     signal = limitChangedSignal
                 } else {
-                    val slotStart = max(now, nextAvailableNanos)
+                    // Allow up to MAX_TIMER_SLACK_NANOS of catch-up so OS timer wakeup overshoot
+                    // does not permanently under-deliver high rate limits (e.g. 10 MiB/s), while
+                    // keeping initial starts (nextAvailableNanos == 0) burst-free.
+                    val slotStart = if (nextAvailableNanos == 0L) {
+                        now
+                    } else {
+                        max(now - MAX_TIMER_SLACK_NANOS, nextAvailableNanos)
+                    }
                     val duration = (bytes.toDouble() * NANOS_PER_SECOND / limit)
                         .toLong()
                         .coerceAtLeast(1L)
@@ -83,21 +89,29 @@ class BandwidthLimiter(initialBytesPerSecond: Long = 0L) {
                     val targetNanos = if (waitForSlotEnd) slotEnd else slotStart
                     waitNanos = (targetNanos - now).coerceAtLeast(0L)
                     reserved = true
-                    if (waitNanos > 0L) {
+                    if (waitNanos >= NANOS_PER_MILLISECOND) {
                         observedGen = generation
                         signal = limitChangedSignal
                     }
                 }
             }
 
-            if (waitNanos <= 0L) return
+            // Sub-millisecond remainders stay accounted in nextAvailableNanos and carry into
+            // the next batch instead of rounding up to an extra 1 ms OS sleep per chunk.
+            val waitMs = waitNanos / NANOS_PER_MILLISECOND
+            if (waitMs <= 0L) return
 
-            val waitMs = ((waitNanos + NANOS_PER_MILLISECOND - 1) / NANOS_PER_MILLISECOND)
-                .coerceAtLeast(1L)
-            val wakeSignal = signal!!
-            select<Unit> {
-                wakeSignal.onAwait { }
-                onTimeout(waitMs) { }
+            if (waitMs <= DIRECT_DELAY_THRESHOLD_MS) {
+                // Short sleeps avoid SelectImplementation/TimeoutCancellationException allocations
+                // (~1.2-7.2 KiB per chunk) while still reacting to cancellation immediately and
+                // to live limit updates within <= 100 ms.
+                delay(waitMs)
+            } else {
+                val wakeSignal = signal!!
+                select<Unit> {
+                    wakeSignal.onAwait { }
+                    onTimeout(waitMs) { }
+                }
             }
 
             if (reserved) {
@@ -113,5 +127,7 @@ class BandwidthLimiter(initialBytesPerSecond: Long = 0L) {
         const val NANOS_PER_MILLISECOND = 1_000_000L
         const val LIMIT_RECHECK_NANOS = 100_000_000L
         const val MAX_RESERVE_AHEAD_NANOS = 250_000_000L
+        const val MAX_TIMER_SLACK_NANOS = 10_000_000L
+        const val DIRECT_DELAY_THRESHOLD_MS = 100L
     }
 }

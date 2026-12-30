@@ -230,9 +230,13 @@ internal class SegmentDownloader(
                     shutdownAsyncCommitter(rethrowFailure = true)
                 }
                 val batchTarget = if (activeLimit > 0L) {
-                    (activeLimit / 4L)
-                        .coerceIn(MIN_BUFFER_BYTES.toLong(), minOf(capacity, THROTTLED_BATCH_BYTES).toLong())
+                    // Target ~20 batches/sec (~50 ms/batch, 8 KiB-aligned to match Okio segments)
+                    // up to the direct buffer capacity so low limits stay smooth while >=2 MiB/s
+                    // caps avoid 32 KiB syscall/timer churn.
+                    val raw = (activeLimit / THROTTLED_BATCHES_PER_SECOND)
+                        .coerceIn(MIN_BUFFER_BYTES.toLong(), capacity.toLong())
                         .toInt()
+                    ((raw / MIN_BUFFER_BYTES) * MIN_BUFFER_BYTES).coerceAtLeast(MIN_BUFFER_BYTES)
                 } else {
                     capacity
                 }
@@ -381,6 +385,7 @@ internal class SegmentDownloader(
         const val DEFAULT_BUFFER_BYTES = 128 * 1024
         const val MIN_BUFFER_BYTES = 8 * 1024
         const val THROTTLED_BATCH_BYTES = 32 * 1024
+        private const val THROTTLED_BATCHES_PER_SECOND = 20L
         const val SLOW_FLUSH_INTERVAL_NANOS = 150_000_000L
         private const val SLOW_LINK_CHECK_THRESHOLD_NANOS = 25_000_000L
         private const val ASYNC_COMMIT_MIN_POOL_BUFFERS = 8
