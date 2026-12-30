@@ -75,6 +75,20 @@ data class DownloadSegment(
         }
     }
 
+    /**
+     * Extends a completed probe segment to cover the full remaining file on a single-stream
+     * transfer, reusing its live hasher instead of allocating a second segment and native handle.
+     */
+    internal fun extendEndByte(newEndByte: Long) {
+        synchronized(digestLock) {
+            require(newEndByte >= endByte) { "Cannot shrink segment via extendEndByte: $newEndByte < $endByte" }
+            endByte = newEndByte
+            status = SegmentStatus.PENDING
+            checksumBytes = -1L
+            cachedChecksum = null
+        }
+    }
+
     internal fun setRestoredHasher(restored: SegmentHasher) {
         synchronized(digestLock) {
             val previous = hasher

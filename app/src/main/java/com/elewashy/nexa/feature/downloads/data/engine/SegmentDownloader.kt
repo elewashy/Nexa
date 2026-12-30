@@ -19,7 +19,7 @@ internal class SegmentDownloader(
     private val writer: SegmentFileWriter,
     private val limiter: BandwidthLimiter,
     private val stateLock: Any,
-    private val onProgress: (Long) -> Unit,
+    private val onProgress: (Long, Long) -> Unit,
     private val calls: MutableSet<Call>,
     private val bufferSize: Int = DEFAULT_BUFFER_BYTES,
     private val retryBaseDelayMillis: Long = DEFAULT_RETRY_BASE_DELAY_MILLIS,
@@ -113,16 +113,18 @@ internal class SegmentDownloader(
         DownloadHttp.checkStatus(response)
         DownloadHttp.checkEncoding(response)
         synchronized(stateLock) { segment.status = SegmentStatus.DOWNLOADING }
-        segment.markStarted()
+        val currentJob = coroutineContext[Job]
+        val startNanos = System.nanoTime()
+        segment.markStarted(startNanos)
         val source = response.body.source()
         val boundedDeadline = deadlineNanos != Long.MAX_VALUE
         val capacity = buffer.capacity()
-        var lastFlushNanos = System.nanoTime()
+        var lastFlushNanos = startNanos
         // Start with slow-flush enabled so even the first batch on a slow link flushes every
         // 150 ms; automatically disable inner-loop clock reads while throughput exceeds ~5 MiB/s.
         var checkSlowFlush = true
         while (true) {
-            coroutineContext.ensureActive()
+            currentJob?.ensureActive()
             val remaining = segment.remainingBytes
             if (segment.endByte != Long.MAX_VALUE && remaining == 0L) {
                 if (segment.endByte == item.totalBytes - 1 && !source.exhausted()) {
@@ -145,7 +147,7 @@ internal class SegmentDownloader(
             var hitDeadline = false
             var readError: java.io.IOException? = null
             while (buffer.hasRemaining()) {
-                coroutineContext.ensureActive()
+                currentJob?.ensureActive()
                 if (boundedDeadline && System.nanoTime() >= deadlineNanos) {
                     hitDeadline = true
                     break
@@ -186,7 +188,7 @@ internal class SegmentDownloader(
                 val now = System.nanoTime()
                 checkSlowFlush = (now - lastFlushNanos) >= SLOW_LINK_CHECK_THRESHOLD_NANOS
                 lastFlushNanos = now
-                onProgress(filled.toLong())
+                onProgress(filled.toLong(), now)
             }
             if (readError != null) throw readError
             if (eof) {

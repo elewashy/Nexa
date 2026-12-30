@@ -734,6 +734,81 @@ class DownloadTaskIntegrationTest {
         engine.close()
     }
 
+    @Test fun `fast single stream probe continuation preserves single segment checksum across restart`() = runBlocking {
+        val data = ByteArray(2 * 1024 * 1024) { ((it * 43) xor (it ushr 6)).toByte() }
+        val paused = CompletableDeferred<Unit>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        val requestCount = java.util.concurrent.atomic.AtomicInteger(0)
+        server.createContext("/fast") { exchange ->
+            val req = requestCount.incrementAndGet()
+            exchange.responseHeaders.add("ETag", "\"fast-cont\"")
+            exchange.responseHeaders.add("Accept-Ranges", "bytes")
+            val range = exchange.requestHeaders.getFirst("Range")?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+            val start = range?.groupValues?.get(1)?.toInt() ?: 0
+            val end = range?.groupValues?.get(2)?.toInt() ?: data.lastIndex
+            if (range != null) exchange.responseHeaders.add("Content-Range", "bytes $start-$end/${data.size}")
+            exchange.sendResponseHeaders(if (range != null) 206 else 200, (end - start + 1).toLong())
+            try {
+                exchange.responseBody.use { out ->
+                    if (req == 1) {
+                        // Send first 512 KiB at full speed so the 256 KiB probe classifies as fast,
+                        // then pause the stream briefly so the test can snapshot & pause mid-segment.
+                        out.write(data, 0, 512 * 1024)
+                        out.flush()
+                        runBlocking { try { withTimeout(2_000) { paused.await() } } catch (_: Exception) {} }
+                        out.write(data, 512 * 1024, data.size - 512 * 1024)
+                        out.flush()
+                    } else {
+                        out.write(data, start, end - start + 1)
+                        out.flush()
+                    }
+                }
+            } catch (_: java.io.IOException) { }
+            exchange.close()
+        }
+        server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val output = File(temp.newFolder(), "fast-cont.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/fast", "fast-cont.bin", output.path)
+            val task = DownloadTask(item, OkHttpClient())
+            val job = task.start(scope)
+            withTimeout(10_000) {
+                while (task.snapshotProgress().downloadedBytes < 512 * 1024L) delay(10)
+            }
+            task.pause()
+            paused.complete(Unit)
+            job.join()
+            val snap = task.snapshotProgress()
+            assertEquals("Fast single-stream continuation should remain a single segment", 1, snap.segments.size)
+            assertEquals(0L, snap.segments[0].startByte)
+            assertEquals(data.size - 1L, snap.segments[0].endByte)
+            assertTrue("Expected >= 512 KiB saved", snap.downloadedBytes >= 512 * 1024L)
+
+            val restarted = DownloadItem(
+                2, item.url, output.name, output.path,
+                totalBytes = item.totalBytes,
+                downloadedBytes = snap.downloadedBytes,
+                metadata = item.metadata.copy(),
+            )
+            val done = CompletableDeferred<DownloadStatus>()
+            DownloadTask(
+                restarted,
+                OkHttpClient(),
+                restoredSegments = snap.segments,
+                onStatusChange = { _, st ->
+                    if (st == DownloadStatus.COMPLETED || st == DownloadStatus.FAILED) done.complete(st)
+                },
+            ).start(scope)
+            assertEquals(DownloadStatus.COMPLETED, withTimeout(15_000) { done.await() })
+            assertArrayEquals(data, output.readBytes())
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
+
     /** Raw HTTP/1.1 server that closes each connection after at most [maxChunkPerResponse] bytes. */
     private class CuttingServer(
         private val body: ByteArray,

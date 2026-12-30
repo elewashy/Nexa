@@ -294,120 +294,144 @@ class DownloadTask(
             // setLength is sparse sizing, not physical disk-space reservation.
             if (total > 0) output.preAllocate()
             updateStatus(DownloadStatus.DOWNLOADING, run)
-            if (canSplit) {
-                val sampleCap = 256 * 1024L
-                val sample = DownloadSegment(0, 0, sampleCap - 1)
-                val placeholder = DownloadSegment(1, sampleCap, total - 1)
-                synchronized(stateLock) {
-                    segments.forEach(DownloadSegment::close)
-                    segments = listOf(sample, placeholder)
-                }
-                val started = System.nanoTime()
-                // Time-bounded probe: a fast link finishes 256 KiB in a few ms, while a slow
-                // link stops after the budget and still gets parallel ranges immediately.
-                worker(sample, output, run).download(response, deadlineNanos = started + SAMPLE_BUDGET_NANOS)
-                val elapsed = (System.nanoTime() - started).coerceAtLeast(1)
-                val sampledBytes = sample.effectiveDownloadedBytes
-                val fast = sampledBytes > 0 && sampledBytes.toDouble() * 1_000_000_000 / elapsed >= FAST_SINGLE_STREAM_BYTES_PER_SECOND
-                val remainder = if (fast) {
-                    SegmentPlan.createSingleSegment(total - sampledBytes, startOffset = sampledBytes, startId = 1)
-                } else {
-                    SegmentPlan.createSegments(
-                        totalSize = total - sampledBytes,
-                        startOffset = sampledBytes,
-                        startId = 1,
-                        maxSegments = effectiveMaxWorkers,
+            var rangeRefusedFinal = false
+            var firstActiveSegment: DownloadSegment? = null
+            resolvedBufferPool.useBuffer { primaryBuf ->
+                if (canSplit) {
+                    val sampleCap = 256 * 1024L
+                    val sample = DownloadSegment(0, 0, sampleCap - 1)
+                    val placeholder = DownloadSegment(1, sampleCap, total - 1)
+                    synchronized(stateLock) {
+                        segments.forEach(DownloadSegment::close)
+                        segments = listOf(sample, placeholder)
+                    }
+                    val started = System.nanoTime()
+                    // Time-bounded probe: a fast link finishes 256 KiB in a few ms, while a slow
+                    // link stops after the budget and still gets parallel ranges immediately.
+                    worker(sample, output, run).download(
+                        initialResponse = response,
+                        deadlineNanos = started + SAMPLE_BUDGET_NANOS,
+                        sharedBuffer = primaryBuf,
                     )
-                }
-                synchronized(stateLock) {
-                    placeholder.close()
-                    if (sampledBytes > 0L) {
-                        segments = listOf(sample) + remainder
+                    val elapsed = (System.nanoTime() - started).coerceAtLeast(1)
+                    val sampledBytes = sample.effectiveDownloadedBytes
+                    val fast = sampledBytes > 0 && sampledBytes.toDouble() * 1_000_000_000 / elapsed >= FAST_SINGLE_STREAM_BYTES_PER_SECOND
+                    if (fast) {
+                        // Extend the probe segment directly to cover the full file, reusing its
+                        // live native BLAKE3 hasher and avoiding a second segment/worker setup.
+                        synchronized(stateLock) {
+                            placeholder.close()
+                            sample.extendEndByte(total - 1)
+                            segments = listOf(sample)
+                        }
                     } else {
-                        sample.close()
-                        segments = remainder
+                        val remainder = SegmentPlan.createSegments(
+                            totalSize = total - sampledBytes,
+                            startOffset = sampledBytes,
+                            startId = 1,
+                            maxSegments = effectiveMaxWorkers,
+                        )
+                        synchronized(stateLock) {
+                            placeholder.close()
+                            if (sampledBytes > 0L) {
+                                segments = listOf(sample) + remainder
+                            } else {
+                                sample.close()
+                                segments = remainder
+                            }
+                        }
                     }
                 }
-            }
-            val activeSegments = segments.filter { it.hasRemainingBytes }
-            val rangeRefused = AtomicBoolean(false)
-            val rangeConfirmed = AtomicBoolean(false)
-            val initialWorkerDone = AtomicBoolean(false)
-            val initialResponseClosed = AtomicBoolean(false)
-            val throttled = AtomicBoolean(false)
-            val targetWorkers = AtomicInteger(effectiveMaxWorkers)
-            val throttleUntilNanos = AtomicLong(0L)
-            val nextSegId = AtomicInteger((synchronized(stateLock) { segments.maxOfOrNull { it.id } ?: 0 }) + 1)
-            val rangeJobs = mutableListOf<Job>()
-
-            fun maybeCloseInitialResponse() {
-                if (activeSegments.size > 1 &&
-                    initialWorkerDone.get() &&
-                    rangeConfirmed.get() &&
-                    !rangeRefused.get() &&
-                    initialResponseClosed.compareAndSet(false, true)
-                ) {
+                val activeSegments = segments.filter { it.hasRemainingBytes }
+                if (activeSegments.size == 1) {
+                    // Single-stream fast path: stream directly on this coroutine using primaryBuf
+                    // without launching child coroutines or allocating multi-worker coordination state.
+                    val primaryPermit = resolvedGlobalPermits.tryAcquire()
                     try {
-                        // Cancel the underlying Call before closing the response so OkHttp aborts
-                        // the unread tail immediately instead of synchronously discarding for 100 ms.
-                        initialCall.cancel()
-                        response.close()
-                    } catch (_: Exception) {
-                        // Best-effort early cleanup of the unread initial response tail.
+                        worker(activeSegments[0], output, run).download(
+                            initialResponse = response,
+                            sharedBuffer = primaryBuf,
+                        )
+                    } finally {
+                        if (primaryPermit) resolvedGlobalPermits.release()
                     }
-                }
-            }
-            fun triggerRangeRefusal() {
-                if (rangeRefused.compareAndSet(false, true)) {
-                    val toCancel = synchronized(rangeJobs) { rangeJobs.toList() }
-                    toCancel.forEach { it.cancel() }
-                }
-            }
-            val confirmRange: () -> Unit = {
-                if (rangeConfirmed.compareAndSet(false, true)) {
-                    maybeCloseInitialResponse()
-                }
-            }
-            val onThrottle: (Long?) -> Unit = { retryAfterMs ->
-                throttled.set(true)
-                reduceTargetWorkers(targetWorkers)
-                advanceThrottleCooldown(throttleUntilNanos, retryAfterMs)
-            }
+                } else if (activeSegments.size > 1) {
+                    val rangeRefused = AtomicBoolean(false)
+                    val rangeConfirmed = AtomicBoolean(false)
+                    val initialWorkerDone = AtomicBoolean(false)
+                    val initialResponseClosed = AtomicBoolean(false)
+                    val throttled = AtomicBoolean(false)
+                    val targetWorkers = AtomicInteger(effectiveMaxWorkers)
+                    val throttleUntilNanos = AtomicLong(0L)
+                    val nextSegId = AtomicInteger((synchronized(stateLock) { segments.maxOfOrNull { it.id } ?: 0 }) + 1)
+                    val rangeJobs = mutableListOf<Job>()
 
-            if (activeSegments.isNotEmpty()) {
-                val initialSegment = activeSegments.first()
-                val rangeQueue = ConcurrentLinkedQueue(activeSegments.drop(1))
-                val extraWorkersDesired = minOf(rangeQueue.size, (effectiveMaxWorkers - 1).coerceAtLeast(0))
-                val queueLock = Any()
-                var liveWorkers = 1 // Worker 0 is always counted; extra workers increment as spawned.
+                    fun maybeCloseInitialResponse() {
+                        if (initialWorkerDone.get() &&
+                            rangeConfirmed.get() &&
+                            !rangeRefused.get() &&
+                            initialResponseClosed.compareAndSet(false, true)
+                        ) {
+                            try {
+                                // Cancel the underlying Call before closing the response so OkHttp aborts
+                                // the unread tail immediately instead of synchronously discarding for 100 ms.
+                                initialCall.cancel()
+                                response.close()
+                            } catch (_: Exception) {
+                                // Best-effort early cleanup of the unread initial response tail.
+                            }
+                        }
+                    }
+                    fun triggerRangeRefusal() {
+                        if (rangeRefused.compareAndSet(false, true)) {
+                            val toCancel = synchronized(rangeJobs) { rangeJobs.toList() }
+                            toCancel.forEach { it.cancel() }
+                        }
+                    }
+                    val confirmRange: () -> Unit = {
+                        if (rangeConfirmed.compareAndSet(false, true)) {
+                            maybeCloseInitialResponse()
+                        }
+                    }
+                    val onThrottle: (Long?) -> Unit = { retryAfterMs ->
+                        throttled.set(true)
+                        reduceTargetWorkers(targetWorkers)
+                        advanceThrottleCooldown(throttleUntilNanos, retryAfterMs)
+                    }
 
-                fun pollOrStealLocked(isPrimary: Boolean): DownloadSegment? {
-                    if (!isPrimary && liveWorkers > targetWorkers.get().coerceAtLeast(1) && liveWorkers > 1) {
+                    val initialSegment = activeSegments.first()
+                    firstActiveSegment = initialSegment
+                    val rangeQueue = ConcurrentLinkedQueue(activeSegments.drop(1))
+                    val extraWorkersDesired = minOf(rangeQueue.size, (effectiveMaxWorkers - 1).coerceAtLeast(0))
+                    val queueLock = Any()
+                    var liveWorkers = 1 // Worker 0 is always counted; extra workers increment as spawned.
+
+                    fun pollOrStealLocked(isPrimary: Boolean): DownloadSegment? {
+                        if (!isPrimary && liveWorkers > targetWorkers.get().coerceAtLeast(1) && liveWorkers > 1) {
+                            liveWorkers--
+                            return null
+                        }
+                        rangeQueue.poll()?.let { return it }
+                        val canSteal = rangeConfirmed.get() &&
+                            !rangeRefused.get() &&
+                            !throttled.get() &&
+                            !multiplexedProtocol.get() &&
+                            liveWorkers <= targetWorkers.get()
+                        if (canSteal) {
+                            tryStealStragglerTail(nextSegId)?.let { return it }
+                        }
                         liveWorkers--
                         return null
                     }
-                    rangeQueue.poll()?.let { return it }
-                    val canSteal = rangeConfirmed.get() &&
-                        !rangeRefused.get() &&
-                        !throttled.get() &&
-                        !multiplexedProtocol.get() &&
-                        liveWorkers <= targetWorkers.get()
-                    if (canSteal) {
-                        tryStealStragglerTail(nextSegId)?.let { return it }
-                    }
-                    liveWorkers--
-                    return null
-                }
 
-                coroutineScope {
-                    val primaryPermit = resolvedGlobalPermits.tryAcquire()
-                    launch {
-                        var accounted = true
-                        try {
-                            resolvedBufferPool.useBuffer { sharedBuf ->
+                    coroutineScope {
+                        val primaryPermit = resolvedGlobalPermits.tryAcquire()
+                        launch {
+                            var accounted = true
+                            try {
                                 worker(initialSegment, output, run, onServerThrottle = onThrottle).download(
                                     initialResponse = response,
-                                    sharedBuffer = sharedBuf,
+                                    sharedBuffer = primaryBuf,
                                 )
                                 initialWorkerDone.set(true)
                                 maybeCloseInitialResponse()
@@ -425,7 +449,7 @@ class DownloadTask(
                                             run,
                                             onRangeConfirmed = confirmRange,
                                             onServerThrottle = onThrottle,
-                                        ).download(sharedBuffer = sharedBuf)
+                                        ).download(sharedBuffer = primaryBuf)
                                     } catch (e: UnsafeResumeException) {
                                         if (rangeConfirmed.get()) throw e
                                         triggerRangeRefusal()
@@ -436,84 +460,85 @@ class DownloadTask(
                                         break
                                     }
                                 }
-                            }
-                        } finally {
-                            if (accounted) synchronized(queueLock) { liveWorkers-- }
-                            if (primaryPermit) resolvedGlobalPermits.release()
-                        }
-                    }
-
-                    repeat(extraWorkersDesired) {
-                        if (!resolvedGlobalPermits.tryAcquire()) return@repeat
-                        synchronized(queueLock) { liveWorkers++ }
-                        val job = launch {
-                            var accounted = true
-                            try {
-                                resolvedBufferPool.useBuffer { sharedBuf ->
-                                    while (!rangeRefused.get()) {
-                                        awaitThrottleCooldown(throttleUntilNanos)
-                                        val seg = synchronized(queueLock) {
-                                            val polled = pollOrStealLocked(isPrimary = false)
-                                            if (polled == null) accounted = false
-                                            polled
-                                        } ?: break
-                                        try {
-                                            worker(
-                                                seg,
-                                                output,
-                                                run,
-                                                onRangeConfirmed = confirmRange,
-                                                onServerThrottle = onThrottle,
-                                                shouldYieldOnThrottle = {
-                                                    synchronized(queueLock) {
-                                                        if (seg.downloadedBytes == 0L &&
-                                                            liveWorkers > targetWorkers.get().coerceAtLeast(1) &&
-                                                            liveWorkers > 1
-                                                        ) {
-                                                            rangeQueue.offer(seg)
-                                                            liveWorkers--
-                                                            accounted = false
-                                                            true
-                                                        } else {
-                                                            false
-                                                        }
-                                                    }
-                                                },
-                                            ).download(sharedBuffer = sharedBuf)
-                                        } catch (_: ThrottleYieldException) {
-                                            return@useBuffer
-                                        } catch (e: UnsafeResumeException) {
-                                            if (rangeConfirmed.get()) throw e
-                                            triggerRangeRefusal()
-                                            return@useBuffer
-                                        } catch (e: HttpDownloadException) {
-                                            if (e.retryable || rangeConfirmed.get()) throw e
-                                            triggerRangeRefusal()
-                                            return@useBuffer
-                                        }
-                                    }
-                                }
                             } finally {
                                 if (accounted) synchronized(queueLock) { liveWorkers-- }
-                                resolvedGlobalPermits.release()
+                                if (primaryPermit) resolvedGlobalPermits.release()
                             }
                         }
-                        synchronized(rangeJobs) {
-                            if (rangeRefused.get()) job.cancel() else rangeJobs.add(job)
+
+                        repeat(extraWorkersDesired) {
+                            if (!resolvedGlobalPermits.tryAcquire()) return@repeat
+                            synchronized(queueLock) { liveWorkers++ }
+                            val job = launch {
+                                var accounted = true
+                                try {
+                                    resolvedBufferPool.useBuffer { sharedBuf ->
+                                        while (!rangeRefused.get()) {
+                                            awaitThrottleCooldown(throttleUntilNanos)
+                                            val seg = synchronized(queueLock) {
+                                                val polled = pollOrStealLocked(isPrimary = false)
+                                                if (polled == null) accounted = false
+                                                polled
+                                            } ?: break
+                                            try {
+                                                worker(
+                                                    seg,
+                                                    output,
+                                                    run,
+                                                    onRangeConfirmed = confirmRange,
+                                                    onServerThrottle = onThrottle,
+                                                    shouldYieldOnThrottle = {
+                                                        synchronized(queueLock) {
+                                                            if (seg.downloadedBytes == 0L &&
+                                                                liveWorkers > targetWorkers.get().coerceAtLeast(1) &&
+                                                                liveWorkers > 1
+                                                            ) {
+                                                                rangeQueue.offer(seg)
+                                                                liveWorkers--
+                                                                accounted = false
+                                                                true
+                                                            } else {
+                                                                false
+                                                            }
+                                                        }
+                                                    },
+                                                ).download(sharedBuffer = sharedBuf)
+                                            } catch (_: ThrottleYieldException) {
+                                                return@useBuffer
+                                            } catch (e: UnsafeResumeException) {
+                                                if (rangeConfirmed.get()) throw e
+                                                triggerRangeRefusal()
+                                                return@useBuffer
+                                            } catch (e: HttpDownloadException) {
+                                                if (e.retryable || rangeConfirmed.get()) throw e
+                                                triggerRangeRefusal()
+                                                return@useBuffer
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    if (accounted) synchronized(queueLock) { liveWorkers-- }
+                                    resolvedGlobalPermits.release()
+                                }
+                            }
+                            synchronized(rangeJobs) {
+                                if (rangeRefused.get()) job.cancel() else rangeJobs.add(job)
+                            }
                         }
                     }
+                    rangeRefusedFinal = rangeRefused.get()
                 }
-            }
-            if (rangeRefused.get()) {
-                // The original GET is still open at the first range boundary. Reuse it,
-                // overwriting all later ranges from that same representation without another GET.
-                val first = activeSegments.first()
-                val tail = DownloadSegment(first.id + 1, first.endByte + 1, total - 1)
-                synchronized(stateLock) {
-                    segments.filter { it.startByte > first.startByte }.forEach(DownloadSegment::close)
-                    segments = segments.takeWhile { it.startByte <= first.startByte } + tail
+                if (rangeRefusedFinal) {
+                    // The original GET is still open at the first range boundary. Reuse it,
+                    // overwriting all later ranges from that same representation without another GET.
+                    val first = firstActiveSegment!!
+                    val tail = DownloadSegment(first.id + 1, first.endByte + 1, total - 1)
+                    synchronized(stateLock) {
+                        segments.filter { it.startByte > first.startByte }.forEach(DownloadSegment::close)
+                        segments = segments.takeWhile { it.startByte <= first.startByte } + tail
+                    }
+                    worker(tail, output, run).download(initialResponse = response, sharedBuffer = primaryBuf)
                 }
-                worker(tail, output, run).download(response)
             }
             finalize(output, run)
         }
@@ -926,7 +951,7 @@ class DownloadTask(
         output,
         bandwidthLimiter,
         stateLock,
-        { delta -> progress(delta, run) },
+        { delta, nowNanos -> progress(delta, nowNanos, run) },
         calls,
         bufferSize = resolvedBufferPool.bufferSize,
         retryBaseDelayMillis = retryBaseDelayMillis,
@@ -937,9 +962,9 @@ class DownloadTask(
         onProtocolDetected = onProtocolDetected,
     )
 
-    private fun progress(deltaBytes: Long, run: Run) {
+    private fun progress(deltaBytes: Long, nowNanos: Long, run: Run) {
         if (run.cancelled) return
-        val snapshot = speedTracker.recordAndMaybeSample(deltaBytes, item.totalBytes) ?: return
+        val snapshot = speedTracker.recordAndMaybeSample(deltaBytes, item.totalBytes, nowNanos) ?: return
         synchronized(stateLock) {
             if (run.cancelled) return
             item.downloadedBytes = snapshot.totalBytes
