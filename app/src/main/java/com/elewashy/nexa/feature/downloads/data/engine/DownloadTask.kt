@@ -33,6 +33,8 @@ class DownloadTask(
     bufferPool: DownloadBufferPool? = null,
     globalWorkerPermits: Semaphore? = null,
     private val parkedStreamIdleTimeoutMillis: Long = DEFAULT_PARKED_STREAM_IDLE_MS,
+    private val onWillParkStream: (DownloadTask, String, Boolean) -> Boolean = { _, _, _ -> true },
+    private val onStreamUnparked: (DownloadTask) -> Unit = {},
 ) {
     companion object {
         const val ERROR_FINALIZE_FAILED = "ERR_DOWNLOAD_FINALIZE_FAILED"
@@ -102,6 +104,8 @@ class DownloadTask(
         val call: Call,
         val response: okhttp3.Response,
         val offset: Long,
+        val host: String,
+        val isMultiplexed: Boolean,
         val idleTimer: Job,
     ) {
         fun close() {
@@ -112,8 +116,10 @@ class DownloadTask(
     }
     @Volatile private var currentRun: Run? = null
     @Volatile private var writer: SegmentFileWriter? = null
+    @Volatile internal var activeHost: String? = null
     private val parkedStreamLock = Any()
     private var parkedStream: ParkedStream? = null
+    internal val hasParkedStream: Boolean get() = synchronized(parkedStreamLock) { parkedStream != null }
     private val partFile get() = File(item.filePath + PART_SUFFIX)
     private val speedTracker = DownloadSpeedTracker()
 
@@ -204,6 +210,7 @@ class DownloadTask(
                 if (ownsBufferPool) {
                     resolvedBufferPool.clear()
                 }
+                activeHost = null
                 try { writer?.close() } finally { writer = null }
             }
         }
@@ -218,19 +225,21 @@ class DownloadTask(
     }
 
     fun pause() {
-        pauseAndReportSoftPark()
+        pauseAndReportSoftPark(allowStreamPark = true)
     }
 
     /**
-     * Pauses this download. Returns `true` when an active single-stream HTTP response is being
-     * parked cleanly for lossless in-session resume (allowing the caller to let the worker exit
-     * cleanly instead of hard-cancelling the socket immediately).
+     * Pauses this download. When [allowStreamPark] is `true`, returns `true` if an active
+     * single-stream HTTP response is being parked cleanly for lossless in-session resume
+     * (allowing the caller to let the worker exit cleanly instead of hard-cancelling the
+     * socket immediately). Pass `allowStreamPark = false` on network loss, FGS timeout, or
+     * memory pressure so sockets close immediately.
      */
-    internal fun pauseAndReportSoftPark(): Boolean {
+    internal fun pauseAndReportSoftPark(allowStreamPark: Boolean = true): Boolean {
         val run = currentRun
         val alreadyCompleted = synchronized(stateLock) {
             if (item.status == DownloadStatus.COMPLETED) return@synchronized true
-            if (run != null && !run.cancelled && !run.terminal && run.canSoftPause()) {
+            if (allowStreamPark && run != null && !run.cancelled && !run.terminal && run.canSoftPause()) {
                 run.softPauseSignal.paused = true
             } else {
                 run?.cancelled = true
@@ -238,6 +247,9 @@ class DownloadTask(
             false
         }
         if (alreadyCompleted) return false
+        if (!allowStreamPark) {
+            evictParkedStream()
+        }
         val softPausing = run != null && run.softPaused && !run.cancelled
         if (softPausing) {
             val targetRun = run
@@ -318,21 +330,44 @@ class DownloadTask(
             parkedStream = null
             current
         }
-        existing?.close()
+        if (existing != null) {
+            existing.close()
+            onStreamUnparked(this)
+        }
     }
 
     private fun parkStream(streamScope: StreamParkingScope, offset: Long, run: Run) {
-        synchronized(parkedStreamLock) {
-            if (run.cancelled) return
-            streamScope.detach()
-            parkedStream?.close()
-            val timer = streamHousekeepingScope.launch {
-                delay(parkedStreamIdleTimeoutMillis)
-                evictParkedStream()
-            }
-            parkedStream = ParkedStream(streamScope.call, streamScope.response, offset, timer)
-            run.parked = true
+        val host = streamScope.response.request.url.host
+        val isMultiplexed = isMultiplexedProtocol(streamScope.response.protocol)
+        if (!onWillParkStream(this, host, isMultiplexed)) {
+            // Engine declined parking (e.g. active peer download on the same HTTP/2 host);
+            // leave streamScope attached so withManagedCallResponse closes it immediately.
             run.terminal = true
+            run.softPauseWatchdog?.cancel()
+            run.softPauseWatchdog = null
+            return
+        }
+        var parkedNow = false
+        var previous: ParkedStream? = null
+        synchronized(parkedStreamLock) {
+            if (run.cancelled) {
+                // Race with cancel/cleanup: leave streamScope attached for immediate close.
+            } else {
+                streamScope.detach()
+                previous = parkedStream
+                val timer = streamHousekeepingScope.launch {
+                    delay(parkedStreamIdleTimeoutMillis)
+                    evictParkedStream()
+                }
+                parkedStream = ParkedStream(streamScope.call, streamScope.response, offset, host, isMultiplexed, timer)
+                run.parked = true
+                run.terminal = true
+                parkedNow = true
+            }
+        }
+        previous?.close()
+        if (!parkedNow) {
+            onStreamUnparked(this)
         }
         run.softPauseWatchdog?.cancel()
         run.softPauseWatchdog = null
@@ -360,8 +395,14 @@ class DownloadTask(
                 null
             }
         }
-        stale?.close()
-        valid?.idleTimer?.cancel()
+        if (stale != null) {
+            stale.close()
+            onStreamUnparked(this)
+        }
+        if (valid != null) {
+            valid.idleTimer.cancel()
+            onStreamUnparked(this)
+        }
         return valid
     }
 
@@ -388,6 +429,7 @@ class DownloadTask(
         ) { initialScope ->
             val initialCall = initialScope.call
             val response = initialScope.response
+            activeHost = response.request.url.host
             DownloadHttp.checkStatus(response)
             if (response.code != 200) throw UnsafeResumeException("Unexpected initial response ${response.code}")
             DownloadHttp.checkEncoding(response)
@@ -768,6 +810,7 @@ class DownloadTask(
         val pending = synchronized(stateLock) { segments.filter { it.hasRemainingBytes } }
         val parked = takeValidParkedStream(pending)
         if (parked != null) {
+            activeHost = parked.host
             val singleSegment = pending.single()
             val primaryPermit = resolvedGlobalPermits.tryAcquire()
             val adoptedCompleted = try {

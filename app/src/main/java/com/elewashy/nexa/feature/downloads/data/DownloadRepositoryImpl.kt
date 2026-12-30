@@ -425,7 +425,7 @@ class DownloadRepositoryImpl @Inject constructor(
         }
         items.forEach { item ->
             item.wasWaitingForNetwork = false
-            if (engine.hasTask(item.id)) engine.pause(item.id) else updateStatus(item, DownloadStatus.PAUSED)
+            if (engine.hasTask(item.id)) engine.pause(item.id, allowStreamPark = false) else updateStatus(item, DownloadStatus.PAUSED)
         }
     }
 
@@ -1594,7 +1594,7 @@ class DownloadRepositoryImpl @Inject constructor(
                     engine.onNetworkChanged()
                     downloadItems.values.filter { it.status in ACTIVE_STATUSES }.forEach { item ->
                         item.wasWaitingForNetwork = true
-                        engine.pause(item.id)
+                        engine.pause(item.id, allowStreamPark = false)
                     }
                 }
             }
