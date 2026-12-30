@@ -55,6 +55,7 @@ class DownloadTask(
 
         internal fun isOutOfSpace(error: Throwable): Boolean = DownloadHttp.isStorageExhausted(error)
         private const val FAST_SINGLE_STREAM_BYTES_PER_SECOND = 32L * 1024 * 1024
+        private const val LIMIT_SATURATION_RATIO = 0.75
 
         internal fun rebuildSegmentsFromState(restoredSegments: List<PersistedSegment>, totalBytes: Long): List<DownloadSegment>? {
             if (restoredSegments.isEmpty() || totalBytes <= 0) return null
@@ -315,8 +316,12 @@ class DownloadTask(
                     )
                     val elapsed = (System.nanoTime() - started).coerceAtLeast(1)
                     val sampledBytes = sample.effectiveDownloadedBytes
-                    val fast = sampledBytes > 0 && sampledBytes.toDouble() * 1_000_000_000 / elapsed >= FAST_SINGLE_STREAM_BYTES_PER_SECOND
-                    if (fast) {
+                    val sampledRate = sampledBytes.toDouble() * 1_000_000_000.0 / elapsed
+                    val activeLimit = bandwidthLimiter.currentLimitBytesPerSecond
+                    val limitSaturated = activeLimit > 0L && sampledRate >= activeLimit * LIMIT_SATURATION_RATIO
+                    val singleStreamSufficient = sampledBytes > 0L &&
+                        (sampledRate >= FAST_SINGLE_STREAM_BYTES_PER_SECOND || limitSaturated)
+                    if (singleStreamSufficient) {
                         // Extend the probe segment directly to cover the full file, reusing its
                         // live native BLAKE3 hasher and avoiding a second segment/worker setup.
                         synchronized(stateLock) {

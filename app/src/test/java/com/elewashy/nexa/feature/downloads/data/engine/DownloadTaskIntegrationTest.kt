@@ -809,6 +809,108 @@ class DownloadTaskIntegrationTest {
         }
     }
 
+    @Test fun `bandwidth limited download avoids splitting when single connection saturates cap`() = runBlocking {
+        val data = ByteArray(1536 * 1024) { ((it * 17) xor (it ushr 5)).toByte() }
+        val requests = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        server.createContext("/limited") { exchange ->
+            requests.incrementAndGet()
+            exchange.responseHeaders.add("ETag", "\"lim-sat\"")
+            exchange.responseHeaders.add("Accept-Ranges", "bytes")
+            val range = exchange.requestHeaders.getFirst("Range")?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+            val start = range?.groupValues?.get(1)?.toInt() ?: 0
+            val end = range?.groupValues?.get(2)?.toInt() ?: data.lastIndex
+            if (range != null) exchange.responseHeaders.add("Content-Range", "bytes $start-$end/${data.size}")
+            exchange.sendResponseHeaders(if (range != null) 206 else 200, (end - start + 1).toLong())
+            try {
+                exchange.responseBody.use { out ->
+                    var pos = start
+                    while (pos <= end) {
+                        val c = minOf(32 * 1024, end - pos + 1)
+                        out.write(data, pos, c)
+                        out.flush()
+                        pos += c
+                        Thread.sleep(10L) // ~3.2 MiB/s server; easily saturates 512 KiB/s cap
+                    }
+                }
+            } catch (_: java.io.IOException) { }
+            exchange.close()
+        }
+        server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val output = File(temp.newFolder(), "lim-sat.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/limited", output.name, output.path)
+            val done = CompletableDeferred<DownloadStatus>()
+            DownloadTask(
+                item = item,
+                client = OkHttpClient(),
+                bandwidthLimiter = BandwidthLimiter(512L * 1024),
+                onStatusChange = { _, st ->
+                    if (st == DownloadStatus.COMPLETED || st == DownloadStatus.FAILED) done.complete(st)
+                },
+            ).start(scope)
+            assertEquals(DownloadStatus.COMPLETED, withTimeout(15_000) { done.await() })
+            assertArrayEquals(data, output.readBytes())
+            assertEquals("Expected single request when 1 connection saturates bandwidth cap", 1, requests.get())
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
+
+    @Test fun `bandwidth limited download still splits when single connection is slower than cap`() = runBlocking {
+        val data = ByteArray(1536 * 1024) { ((it * 29) xor (it ushr 4)).toByte() }
+        val requests = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        server.createContext("/slow-per-conn") { exchange ->
+            requests.incrementAndGet()
+            exchange.responseHeaders.add("ETag", "\"lim-split\"")
+            exchange.responseHeaders.add("Accept-Ranges", "bytes")
+            val range = exchange.requestHeaders.getFirst("Range")?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+            val start = range?.groupValues?.get(1)?.toInt() ?: 0
+            val end = range?.groupValues?.get(2)?.toInt() ?: data.lastIndex
+            if (range != null) exchange.responseHeaders.add("Content-Range", "bytes $start-$end/${data.size}")
+            exchange.sendResponseHeaders(if (range != null) 206 else 200, (end - start + 1).toLong())
+            try {
+                exchange.responseBody.use { out ->
+                    var pos = start
+                    while (pos <= end) {
+                        val c = minOf(8 * 1024, end - pos + 1)
+                        out.write(data, pos, c)
+                        out.flush()
+                        pos += c
+                        Thread.sleep(25L) // ~320 KiB/s per conn << 4 MiB/s user cap
+                    }
+                }
+            } catch (_: java.io.IOException) { }
+            exchange.close()
+        }
+        server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val output = File(temp.newFolder(), "lim-split.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/slow-per-conn", output.name, output.path)
+            val done = CompletableDeferred<DownloadStatus>()
+            DownloadTask(
+                item = item,
+                client = OkHttpClient(),
+                bandwidthLimiter = BandwidthLimiter(4L * 1024 * 1024),
+                onStatusChange = { _, st ->
+                    if (st == DownloadStatus.COMPLETED || st == DownloadStatus.FAILED) done.complete(st)
+                },
+            ).start(scope)
+            assertEquals(DownloadStatus.COMPLETED, withTimeout(15_000) { done.await() })
+            assertArrayEquals(data, output.readBytes())
+            assertTrue("Expected parallel range requests when server per-conn speed << user cap (got ${requests.get()})", requests.get() >= 2)
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
+
     /** Raw HTTP/1.1 server that closes each connection after at most [maxChunkPerResponse] bytes. */
     private class CuttingServer(
         private val body: ByteArray,
