@@ -19,7 +19,6 @@ use crate::{
 use jni::objects::{JByteBuffer, JClass, JIntArray, JLongArray, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
-use std::collections::HashMap;
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -40,13 +39,15 @@ pub const VERIFY_ERR_CANCELLED: i64 = -4;
 
 #[repr(align(64))]
 struct HandleShard<T> {
-    map: RwLock<HashMap<i64, T>>,
+    // 64 shards hold at most a few dozen active handles total, so a small linear Vec avoids
+    // HashMap/SipHash overhead and keeps single-entry lookups inside one L1 cache line.
+    entries: RwLock<Vec<(i64, T)>>,
 }
 
 impl<T> HandleShard<T> {
     fn new() -> Self {
         Self {
-            map: RwLock::new(HashMap::new()),
+            entries: RwLock::new(Vec::new()),
         }
     }
 }
@@ -75,8 +76,8 @@ impl<T: Clone> ShardedHandleTable<T> {
 
     fn insert(&self, value: T) -> i64 {
         let handle = self.next_id.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut map) = self.shard_for(handle).map.write() {
-            map.insert(handle, value);
+        if let Ok(mut entries) = self.shard_for(handle).entries.write() {
+            entries.push((handle, value));
         }
         handle
     }
@@ -86,15 +87,23 @@ impl<T: Clone> ShardedHandleTable<T> {
         if handle <= 0 {
             return None;
         }
-        self.shard_for(handle).map.read().ok()?.get(&handle).cloned()
+        let entries = self.shard_for(handle).entries.read().ok()?;
+        for (k, v) in entries.iter() {
+            if *k == handle {
+                return Some(v.clone());
+            }
+        }
+        None
     }
 
     fn remove(&self, handle: i64) {
         if handle <= 0 {
             return;
         }
-        if let Ok(mut map) = self.shard_for(handle).map.write() {
-            map.remove(&handle);
+        if let Ok(mut entries) = self.shard_for(handle).entries.write() {
+            if let Some(pos) = entries.iter().position(|(k, _)| *k == handle) {
+                entries.swap_remove(pos);
+            }
         }
     }
 
@@ -102,7 +111,7 @@ impl<T: Clone> ShardedHandleTable<T> {
     fn len(&self) -> i64 {
         let mut total = 0i64;
         for shard in &self.shards {
-            match shard.map.read() {
+            match shard.entries.read() {
                 Ok(m) => total += m.len() as i64,
                 Err(_) => return -1,
             }
