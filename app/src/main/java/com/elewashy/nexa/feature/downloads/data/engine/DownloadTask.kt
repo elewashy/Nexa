@@ -353,7 +353,12 @@ class DownloadTask(
                     // without launching child coroutines or allocating multi-worker coordination state.
                     val primaryPermit = resolvedGlobalPermits.tryAcquire()
                     try {
-                        worker(activeSegments[0], output, run).download(
+                        worker(
+                            activeSegments[0],
+                            output,
+                            run,
+                            allowAsyncCommit = true,
+                        ).download(
                             initialResponse = response,
                             sharedBuffer = primaryBuf,
                         )
@@ -949,6 +954,7 @@ class DownloadTask(
         onServerThrottle: (Long?) -> Unit = {},
         shouldYieldOnThrottle: () -> Boolean = { false },
         onProtocolDetected: (Protocol) -> Unit = {},
+        allowAsyncCommit: Boolean = false,
     ) = SegmentDownloader(
         client,
         item,
@@ -965,6 +971,7 @@ class DownloadTask(
         onServerThrottle = onServerThrottle,
         shouldYieldOnThrottle = shouldYieldOnThrottle,
         onProtocolDetected = onProtocolDetected,
+        allowAsyncCommit = allowAsyncCommit,
     )
 
     private fun progress(deltaBytes: Long, nowNanos: Long, run: Run) {

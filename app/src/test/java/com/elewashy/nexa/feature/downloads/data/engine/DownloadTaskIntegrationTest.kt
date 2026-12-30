@@ -911,6 +911,130 @@ class DownloadTaskIntegrationTest {
         }
     }
 
+    @Test fun `fast async commit recovers cleanly from mid-transfer socket drop with intact BLAKE3`() = runBlocking {
+        // 6 MiB payload triggers async double-buffered commit (> 2 MiB remaining, fast localhost).
+        val data = ByteArray(6 * 1024 * 1024) { ((it * 37) xor (it ushr 8)).toByte() }
+        CuttingServer(data, maxChunkPerResponse = 3 * 1024 * 1024 + 13_337).use { cutting ->
+            val output = File(temp.newFolder(), "async-drop.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${cutting.port}/file", output.name, output.path)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val done = CompletableDeferred<DownloadStatus>()
+            try {
+                // First request drops mid-buffer after ~3 MiB + 13 KiB; retry resumes seamlessly.
+                cutting.healthy = false
+                DownloadTask(
+                    item = item,
+                    client = OkHttpClient(),
+                    retryBaseDelayMillis = 10L,
+                    onProgress = { task ->
+                        if (task.item.downloadedBytes >= 2 * 1024 * 1024L) {
+                            cutting.healthy = true
+                        }
+                    },
+                    onStatusChange = { _, st ->
+                        if (st == DownloadStatus.COMPLETED || st == DownloadStatus.FAILED) done.complete(st)
+                    },
+                ).start(scope)
+                assertEquals(DownloadStatus.COMPLETED, withTimeout(20_000) { done.await() })
+                assertArrayEquals(data, output.readBytes())
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test fun `fast async commit drains cleanly when bandwidth limit enabled mid-transfer`() = runBlocking {
+        val data = ByteArray(6 * 1024 * 1024) { ((it * 53) xor (it ushr 9)).toByte() }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        server.createContext("/toggle-limit") { exchange ->
+            exchange.responseHeaders.add("ETag", "\"toggle-v1\"")
+            exchange.responseHeaders.add("Accept-Ranges", "bytes")
+            exchange.sendResponseHeaders(200, data.size.toLong())
+            try {
+                exchange.responseBody.use { out ->
+                    var pos = 0
+                    while (pos < data.size) {
+                        val c = minOf(128 * 1024, data.size - pos)
+                        out.write(data, pos, c)
+                        out.flush()
+                        pos += c
+                    }
+                }
+            } catch (_: java.io.IOException) { }
+            exchange.close()
+        }
+        server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val output = File(temp.newFolder(), "async-toggle.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/toggle-limit", output.name, output.path)
+            val limiter = BandwidthLimiter(0L)
+            val pool = DownloadBufferPool.forDeviceProfile(isLowRamDevice = false, totalRamBytes = 8L * 1024 * 1024 * 1024)
+            val done = CompletableDeferred<DownloadStatus>()
+            DownloadTask(
+                item = item,
+                client = OkHttpClient(),
+                bandwidthLimiter = limiter,
+                bufferPool = pool,
+                onProgress = { task ->
+                    if (task.item.downloadedBytes >= 1024 * 1024L && !limiter.isLimited) {
+                        limiter.updateLimit(8L * 1024 * 1024)
+                    }
+                },
+                onStatusChange = { _, st ->
+                    if (st == DownloadStatus.COMPLETED || st == DownloadStatus.FAILED) done.complete(st)
+                },
+            ).start(scope)
+            assertEquals(DownloadStatus.COMPLETED, withTimeout(20_000) { done.await() })
+            assertArrayEquals(data, output.readBytes())
+            assertTrue("Pooled buffers must be returned after completion", pool.cachedCount <= 2)
+            pool.clear()
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
+
+    @Test fun `low ram buffer pool skips async commit and completes fast transfer with bounded buffers`() = runBlocking {
+        val data = ByteArray(4 * 1024 * 1024) { ((it * 61) xor (it ushr 7)).toByte() }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        server.createContext("/lowram") { exchange ->
+            exchange.responseHeaders.add("ETag", "\"lowram-v1\"")
+            exchange.responseHeaders.add("Accept-Ranges", "bytes")
+            exchange.sendResponseHeaders(200, data.size.toLong())
+            try {
+                exchange.responseBody.use { out -> out.write(data); out.flush() }
+            } catch (_: java.io.IOException) { }
+            exchange.close()
+        }
+        server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val output = File(temp.newFolder(), "lowram.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/lowram", output.name, output.path)
+            val lowRamPool = DownloadBufferPool.forDeviceProfile(isLowRamDevice = true, totalRamBytes = 2L * 1024 * 1024 * 1024)
+            val done = CompletableDeferred<DownloadStatus>()
+            DownloadTask(
+                item = item,
+                client = OkHttpClient(),
+                bufferPool = lowRamPool,
+                onStatusChange = { _, st ->
+                    if (st == DownloadStatus.COMPLETED || st == DownloadStatus.FAILED) done.complete(st)
+                },
+            ).start(scope)
+            assertEquals(DownloadStatus.COMPLETED, withTimeout(15_000) { done.await() })
+            assertArrayEquals(data, output.readBytes())
+            // Single-stream synchronous path acquires only 1 buffer, never 2.
+            assertEquals("Low-RAM pool must not allocate a 2nd async buffer", 1, lowRamPool.cachedCount)
+            lowRamPool.clear()
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
+
     /** Raw HTTP/1.1 server that closes each connection after at most [maxChunkPerResponse] bytes. */
     private class CuttingServer(
         private val body: ByteArray,

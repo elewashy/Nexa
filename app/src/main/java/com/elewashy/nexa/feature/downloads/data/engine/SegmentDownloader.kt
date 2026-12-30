@@ -9,6 +9,7 @@ import okhttp3.Response
 import java.io.EOFException
 import java.nio.ByteBuffer
 import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.coroutines.coroutineContext
 
 /** One fixed, disjoint range; progress is published only after a complete disk write. */
@@ -28,6 +29,7 @@ internal class SegmentDownloader(
     private val onServerThrottle: (Long?) -> Unit = {},
     private val shouldYieldOnThrottle: () -> Boolean = { false },
     private val onProtocolDetected: (okhttp3.Protocol) -> Unit = {},
+    private val allowAsyncCommit: Boolean = false,
 ) {
     suspend fun download(
         initialResponse: Response? = null,
@@ -123,97 +125,183 @@ internal class SegmentDownloader(
         // Start with slow-flush enabled so even the first batch on a slow link flushes every
         // 150 ms; automatically disable inner-loop clock reads while throughput exceeds ~5 MiB/s.
         var checkSlowFlush = true
-        while (true) {
-            currentJob?.ensureActive()
-            val remaining = segment.remainingBytes
-            if (segment.endByte != Long.MAX_VALUE && remaining == 0L) {
-                if (segment.endByte == item.totalBytes - 1 && !source.exhausted()) {
-                    throw UnsafeResumeException("Response contains bytes beyond the expected file length")
+        val canUseAsync = allowAsyncCommit &&
+            !boundedDeadline &&
+            bufferPool != null &&
+            bufferPool.maxPooledBuffers >= ASYNC_COMMIT_MIN_POOL_BUFFERS
+
+        var activeBuf = buffer
+        var spareBuf: ByteBuffer? = null
+        var committer: AsyncBatchCommitter? = null
+        var commitJob: Job? = null
+        var readOffset = segment.currentOffset
+
+        suspend fun shutdownAsyncCommitter(rethrowFailure: Boolean) {
+            val activeCommitter = committer ?: return
+            val job = commitJob
+            committer = null
+            commitJob = null
+            withContext(NonCancellable) {
+                val err = activeCommitter.closeAndDrain()
+                job?.join()
+                if (rethrowFailure && err != null) throw err
+            }
+            // Ensure activeBuf points back to the caller-owned buffer before releasing spareBuf.
+            val extra = spareBuf
+            if (extra != null) {
+                spareBuf = null
+                if (activeBuf === extra) {
+                    activeBuf = buffer
                 }
-                return
+                bufferPool?.release(extra)
             }
-            val activeLimit = limiter.currentLimitBytesPerSecond
-            val batchTarget = if (activeLimit > 0L) {
-                (activeLimit / 4L)
-                    .coerceIn(MIN_BUFFER_BYTES.toLong(), minOf(capacity, THROTTLED_BATCH_BYTES).toLong())
-                    .toInt()
-            } else {
-                capacity
-            }
-            val batchLimit = minOf(batchTarget.toLong(), remaining).toInt()
-            buffer.clear()
-            buffer.limit(batchLimit)
-            var eof = false
-            var hitDeadline = false
-            var readError: java.io.IOException? = null
-            while (buffer.hasRemaining()) {
+            readOffset = segment.currentOffset
+        }
+
+        try {
+            while (true) {
                 currentJob?.ensureActive()
-                if (boundedDeadline && System.nanoTime() >= deadlineNanos) {
-                    hitDeadline = true
-                    break
+                val endByte = segment.endByte
+                val remaining = if (committer != null) {
+                    if (endByte == Long.MAX_VALUE) Long.MAX_VALUE else (endByte - readOffset + 1L).coerceAtLeast(0L)
+                } else {
+                    segment.remainingBytes
                 }
-                val count = try {
-                    source.read(buffer)
-                } catch (e: java.io.IOException) {
-                    // Keep the bytes already received in this buffer so a mid-buffer drop
-                    // still advances the segment and the retry resumes after them.
-                    readError = e
-                    break
+                if (endByte != Long.MAX_VALUE && remaining == 0L) {
+                    shutdownAsyncCommitter(rethrowFailure = true)
+                    if (endByte == item.totalBytes - 1 && !source.exhausted()) {
+                        throw UnsafeResumeException("Response contains bytes beyond the expected file length")
+                    }
+                    return
                 }
-                if (count < 0) {
-                    eof = true
-                    break
+                val activeLimit = limiter.currentLimitBytesPerSecond
+                if (activeLimit > 0L && committer != null) {
+                    shutdownAsyncCommitter(rethrowFailure = true)
                 }
-                if (count == 0) continue
-                // On slow links, flush promptly once the time-slice elapses so UI progress,
-                // pause responsiveness, and speed reporting stay smooth without waiting to
-                // fill a full 128 KiB batch.
-                if (checkSlowFlush &&
-                    buffer.position() >= MIN_BUFFER_BYTES &&
-                    System.nanoTime() - lastFlushNanos >= SLOW_FLUSH_INTERVAL_NANOS
-                ) {
-                    break
+                val batchTarget = if (activeLimit > 0L) {
+                    (activeLimit / 4L)
+                        .coerceIn(MIN_BUFFER_BYTES.toLong(), minOf(capacity, THROTTLED_BATCH_BYTES).toLong())
+                        .toInt()
+                } else {
+                    capacity
+                }
+                val batchLimit = minOf(batchTarget.toLong(), remaining).toInt()
+                activeBuf.clear()
+                activeBuf.limit(batchLimit)
+                var eof = false
+                var hitDeadline = false
+                var readError: java.io.IOException? = null
+                while (activeBuf.hasRemaining()) {
+                    currentJob?.ensureActive()
+                    if (boundedDeadline && System.nanoTime() >= deadlineNanos) {
+                        hitDeadline = true
+                        break
+                    }
+                    val count = try {
+                        source.read(activeBuf)
+                    } catch (e: java.io.IOException) {
+                        // Keep the bytes already received in this buffer so a mid-buffer drop
+                        // still advances the segment and the retry resumes after them.
+                        readError = e
+                        break
+                    }
+                    if (count < 0) {
+                        eof = true
+                        break
+                    }
+                    if (count == 0) continue
+                    // On slow links, flush promptly once the time-slice elapses so UI progress,
+                    // pause responsiveness, and speed reporting stay smooth without waiting to
+                    // fill a full 128 KiB batch.
+                    if (checkSlowFlush &&
+                        activeBuf.position() >= MIN_BUFFER_BYTES &&
+                        System.nanoTime() - lastFlushNanos >= SLOW_FLUSH_INTERVAL_NANOS
+                    ) {
+                        break
+                    }
+                }
+                val filled = activeBuf.position()
+                if (filled > 0) {
+                    val activeCommitter = committer
+                    if (activeCommitter != null) {
+                        val pos = readOffset
+                        activeCommitter.submitWhenIdle(activeBuf, pos, filled)
+                        readOffset = pos + filled
+                        // Swap front and back buffers so the next socket read overlaps pwrite+BLAKE3.
+                        activeBuf = if (activeBuf === buffer) spareBuf!! else buffer
+                        val now = activeCommitter.lastCommitNanos
+                        checkSlowFlush = false
+                        lastFlushNanos = now
+                    } else {
+                        // Ranges never change while a worker runs, so disk I/O and per-segment hashing
+                        // need no task-wide lock. Commit bytes before throttling so pause/cancel during
+                        // rate-limit sleep never discards received bytes.
+                        val position = segment.currentOffset
+                        activeBuf.flip()
+                        writer.writeAt(position, activeBuf)
+                        activeBuf.rewind()
+                        segment.updateDigestAndAdvance(activeBuf, filled)
+                        val now = System.nanoTime()
+                        val batchNanos = now - lastFlushNanos
+                        checkSlowFlush = batchNanos >= SLOW_LINK_CHECK_THRESHOLD_NANOS
+                        lastFlushNanos = now
+                        onProgress(filled.toLong(), now)
+
+                        // Lazily enable double-buffered async commit only when a single-stream link
+                        // proves fast (> ~64 MiB/s) with enough remaining bytes and no rate limit.
+                        if (canUseAsync &&
+                            !eof &&
+                            readError == null &&
+                            activeLimit == 0L &&
+                            filled >= capacity &&
+                            batchNanos < ASYNC_COMMIT_TRIGGER_NANOS &&
+                            segment.remainingBytes >= ASYNC_COMMIT_MIN_REMAINING_BYTES
+                        ) {
+                            val pool = bufferPool
+                            val back = pool.acquire()
+                            spareBuf = back
+                            readOffset = segment.currentOffset
+                            val asyncCommitter = AsyncBatchCommitter(writer, segment, onProgress)
+                            committer = asyncCommitter
+                            commitJob = CoroutineScope(Dispatchers.IO).launch {
+                                asyncCommitter.runLoop()
+                            }
+                        }
+                    }
+                }
+                if (readError != null) {
+                    shutdownAsyncCommitter(rethrowFailure = true)
+                    throw readError
+                }
+                if (eof) {
+                    shutdownAsyncCommitter(rethrowFailure = true)
+                    if (segment.endByte != Long.MAX_VALUE) {
+                        if (segment.remainingBytes == 0L) return
+                        throw EOFException("Response ended before the requested range was complete")
+                    }
+                    synchronized(stateLock) {
+                        segment.endByte = segment.currentOffset - 1
+                        segment.status = SegmentStatus.COMPLETED
+                    }
+                    return
+                }
+                if (hitDeadline || (boundedDeadline && System.nanoTime() >= deadlineNanos)) {
+                    shutdownAsyncCommitter(rethrowFailure = true)
+                    // Time-bounded throughput probe: stop at a chunk boundary and hand the
+                    // unread remainder of this response to the next worker.
+                    synchronized(stateLock) {
+                        segment.endByte = segment.currentOffset - 1
+                        segment.status = SegmentStatus.COMPLETED
+                    }
+                    return
+                }
+                if (filled > 0 && limiter.isLimited && segment.hasRemainingBytes) {
+                    shutdownAsyncCommitter(rethrowFailure = true)
+                    limiter.throttleAfter(filled)
                 }
             }
-            val filled = buffer.position()
-            if (filled > 0) {
-                // Ranges never change while a worker runs, so disk I/O and per-segment hashing
-                // need no task-wide lock. Commit bytes before throttling so pause/cancel during
-                // rate-limit sleep never discards received bytes.
-                val position = segment.currentOffset
-                buffer.flip()
-                writer.writeAt(position, buffer)
-                buffer.rewind()
-                segment.updateDigestAndAdvance(buffer, filled)
-                val now = System.nanoTime()
-                checkSlowFlush = (now - lastFlushNanos) >= SLOW_LINK_CHECK_THRESHOLD_NANOS
-                lastFlushNanos = now
-                onProgress(filled.toLong(), now)
-            }
-            if (readError != null) throw readError
-            if (eof) {
-                if (segment.endByte != Long.MAX_VALUE) {
-                    if (segment.remainingBytes == 0L) return
-                    throw EOFException("Response ended before the requested range was complete")
-                }
-                synchronized(stateLock) {
-                    segment.endByte = segment.currentOffset - 1
-                    segment.status = SegmentStatus.COMPLETED
-                }
-                return
-            }
-            if (hitDeadline || (boundedDeadline && System.nanoTime() >= deadlineNanos)) {
-                // Time-bounded throughput probe: stop at a chunk boundary and hand the
-                // unread remainder of this response to the next worker.
-                synchronized(stateLock) {
-                    segment.endByte = segment.currentOffset - 1
-                    segment.status = SegmentStatus.COMPLETED
-                }
-                return
-            }
-            if (filled > 0 && limiter.isLimited && segment.hasRemainingBytes) {
-                limiter.throttleAfter(filled)
-            }
+        } finally {
+            shutdownAsyncCommitter(rethrowFailure = false)
         }
     }
 
@@ -231,6 +319,9 @@ internal class SegmentDownloader(
         const val THROTTLED_BATCH_BYTES = 32 * 1024
         const val SLOW_FLUSH_INTERVAL_NANOS = 150_000_000L
         private const val SLOW_LINK_CHECK_THRESHOLD_NANOS = 25_000_000L
+        private const val ASYNC_COMMIT_MIN_POOL_BUFFERS = 8
+        private const val ASYNC_COMMIT_TRIGGER_NANOS = 2_000_000L
+        private const val ASYNC_COMMIT_MIN_REMAINING_BYTES = 4L * 1024 * 1024
         const val DEFAULT_RETRY_BASE_DELAY_MILLIS = 500L
         const val MAX_ATTEMPTS = 5
         const val RETRY_PROGRESS_RESET_BYTES = 256 * 1024L
@@ -244,6 +335,127 @@ internal class SegmentDownloader(
 
 internal class InsufficientStorageException(message: String) : java.io.IOException(message)
 internal class ThrottleYieldException : Exception("Yielding excess worker on server throttle")
+
+/**
+ * Single-slot, zero-allocation double-buffer committer that overlaps disk positional writes and
+ * incremental native BLAKE3 hashing with the next socket read on fast single-stream downloads.
+ *
+ * Strictly preserves in-order writes, in-order hashing, and checkpoint integrity: only one batch
+ * is ever in flight, and [DownloadSegment.downloadedBytes] advances only after `writeAt` succeeds.
+ * Uses conditional signaling so `Condition.signal()` (futex wake) is only invoked when the peer
+ * thread is actually parked.
+ */
+private class AsyncBatchCommitter(
+    private val writer: SegmentFileWriter,
+    private val segment: DownloadSegment,
+    private val onProgress: (Long, Long) -> Unit,
+) {
+    private val lock = ReentrantLock()
+    private val hasWork = lock.newCondition()
+    private val slotFree = lock.newCondition()
+    private var pendingBuffer: ByteBuffer? = null
+    private var pendingPosition: Long = 0L
+    private var pendingFilled: Int = 0
+    private var closed = false
+    private var committerWaiting = false
+    private var readerWaiting = false
+    @Volatile private var failure: Throwable? = null
+    @Volatile var lastCommitNanos: Long = System.nanoTime()
+
+    fun runLoop() {
+        var justCompleted = false
+        while (true) {
+            val buf: ByteBuffer
+            val pos: Long
+            val len: Int
+            lock.lock()
+            try {
+                if (justCompleted) {
+                    pendingBuffer = null
+                    if (readerWaiting) slotFree.signal()
+                    justCompleted = false
+                }
+                while (pendingBuffer == null && !closed) {
+                    committerWaiting = true
+                    try {
+                        hasWork.await()
+                    } catch (_: InterruptedException) {
+                        if (pendingBuffer == null && closed) return
+                    } finally {
+                        committerWaiting = false
+                    }
+                }
+                val b = pendingBuffer ?: return
+                buf = b
+                pos = pendingPosition
+                len = pendingFilled
+            } finally {
+                lock.unlock()
+            }
+            try {
+                buf.flip()
+                writer.writeAt(pos, buf)
+                buf.rewind()
+                segment.updateDigestAndAdvance(buf, len)
+                val now = System.nanoTime()
+                lastCommitNanos = now
+                onProgress(len.toLong(), now)
+            } catch (t: Throwable) {
+                lock.lock()
+                try {
+                    failure = t
+                    pendingBuffer = null
+                    closed = true
+                    if (readerWaiting) slotFree.signal()
+                } finally {
+                    lock.unlock()
+                }
+                return
+            }
+            justCompleted = true
+        }
+    }
+
+    fun submitWhenIdle(buffer: ByteBuffer, position: Long, filled: Int) {
+        lock.lock()
+        try {
+            while (pendingBuffer != null) {
+                readerWaiting = true
+                try {
+                    slotFree.await()
+                } finally {
+                    readerWaiting = false
+                }
+            }
+            failure?.let { throw it }
+            pendingBuffer = buffer
+            pendingPosition = position
+            pendingFilled = filled
+            if (committerWaiting) hasWork.signal()
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    fun closeAndDrain(): Throwable? {
+        lock.lock()
+        try {
+            closed = true
+            if (committerWaiting) hasWork.signal()
+            while (pendingBuffer != null) {
+                readerWaiting = true
+                try {
+                    slotFree.awaitUninterruptibly()
+                } finally {
+                    readerWaiting = false
+                }
+            }
+            return failure
+        } finally {
+            lock.unlock()
+        }
+    }
+}
 
 internal suspend fun <T> withDownloadResponse(
     client: OkHttpClient,
