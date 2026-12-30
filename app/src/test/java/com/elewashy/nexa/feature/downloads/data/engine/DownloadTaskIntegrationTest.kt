@@ -781,6 +781,7 @@ class DownloadTaskIntegrationTest {
             paused.complete(Unit)
             job.join()
             val snap = task.snapshotProgress()
+            task.cleanup()?.join()
             assertEquals("Fast single-stream continuation should remain a single segment", 1, snap.segments.size)
             assertEquals(0L, snap.segments[0].startByte)
             assertEquals(data.size - 1L, snap.segments[0].endByte)
@@ -1085,7 +1086,70 @@ class DownloadTaskIntegrationTest {
         }
     }
 
-    @Test fun `pause and resume succeeds when server ignores Range with same ETag`() = runBlocking {
+    @Test fun `pause and resume continues without losing progress when server ignores Range`() = runBlocking {
+        val (server, requests) = server(ignoreRange = true, slow = true)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val output = File(temp.newFolder(), "file.apk")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/file", "file.apk", output.path)
+            val done = CompletableDeferred<DownloadStatus>()
+            val minBytesAfterPause = java.util.concurrent.atomic.AtomicLong(Long.MAX_VALUE)
+            val trackingMin = java.util.concurrent.atomic.AtomicBoolean(false)
+            val task = DownloadTask(
+                item,
+                OkHttpClient(),
+                onProgress = { t ->
+                    if (trackingMin.get()) {
+                        val b = t.item.downloadedBytes
+                        minBytesAfterPause.accumulateAndGet(b, ::minOf)
+                    }
+                },
+                onStatusChange = { _, status ->
+                    if (status == DownloadStatus.COMPLETED || status == DownloadStatus.FAILED) done.complete(status)
+                },
+            )
+            task.start(scope)
+            // Wait until range refusal has settled and > 512 KiB has been downloaded.
+            withTimeout(10_000) { while (item.downloadedBytes < 512 * 1024L) delay(20) }
+            val requestsBeforePause = requests.size
+            task.pause()
+            assertEquals(DownloadStatus.PAUSED, item.status)
+            val bytesAtFirstPause = item.downloadedBytes
+            assertTrue("Partial progress must exist before pause", bytesAtFirstPause >= 512 * 1024L)
+            delay(150)
+
+            trackingMin.set(true)
+            task.resume(scope)
+            withTimeout(10_000) { while (item.downloadedBytes < bytesAtFirstPause + 256 * 1024L) delay(20) }
+
+            // Pause and resume a second time on the same live stream!
+            task.pause()
+            assertEquals(DownloadStatus.PAUSED, item.status)
+            val bytesAtSecondPause = item.downloadedBytes
+            assertTrue(bytesAtSecondPause > bytesAtFirstPause)
+            delay(150)
+
+            task.resume(scope)
+            assertEquals(DownloadStatus.COMPLETED, withTimeout(30_000) { done.await() })
+            assertNull(item.errorMessage)
+            assertArrayEquals(payload, output.readBytes())
+            assertFalse(File(output.path + ".part").exists())
+            assertTrue(
+                "Progress must continue monotonically without restarting from 0 (min=${minBytesAfterPause.get()}, pausedAt=$bytesAtFirstPause)",
+                minBytesAfterPause.get() >= bytesAtFirstPause,
+            )
+            assertEquals(
+                "No extra HTTP requests should be issued when resuming a parked live stream",
+                requestsBeforePause,
+                requests.size,
+            )
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
+
+    @Test fun `evicted parked stream falls back cleanly on range-ignoring server`() = runBlocking {
         val (server, _) = server(ignoreRange = true, slow = true)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
@@ -1096,17 +1160,44 @@ class DownloadTaskIntegrationTest {
                 if (status == DownloadStatus.COMPLETED || status == DownloadStatus.FAILED) done.complete(status)
             })
             task.start(scope)
-            withTimeout(10_000) { while (item.downloadedBytes < 256 * 1024L) delay(20) }
+            withTimeout(10_000) { while (item.downloadedBytes < 384 * 1024L) delay(20) }
             task.pause()
-            assertEquals(DownloadStatus.PAUSED, item.status)
-            assertTrue("Partial progress must exist before resume", item.downloadedBytes > 0L)
-
+            delay(100)
+            // Simulate network change or idle expiry closing the parked stream.
+            task.evictParkedStream()
             task.resume(scope)
-            withTimeout(10_000) { while (item.status != DownloadStatus.DOWNLOADING) delay(10) }
             assertEquals(DownloadStatus.COMPLETED, withTimeout(30_000) { done.await() })
             assertNull(item.errorMessage)
             assertArrayEquals(payload, output.readBytes())
             assertFalse(File(output.path + ".part").exists())
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
+
+    @Test fun `chunked unknown-length download pauses and resumes losslessly via parked stream`() = runBlocking {
+        val (server, requests) = server(unknown = true, slow = true)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val output = File(temp.newFolder(), "chunked.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/file", "chunked.bin", output.path)
+            val done = CompletableDeferred<DownloadStatus>()
+            val task = DownloadTask(item, OkHttpClient(), onStatusChange = { _, status ->
+                if (status == DownloadStatus.COMPLETED || status == DownloadStatus.FAILED) done.complete(status)
+            })
+            task.start(scope)
+            withTimeout(10_000) { while (item.downloadedBytes < 256 * 1024L) delay(20) }
+            task.pause()
+            assertEquals(DownloadStatus.PAUSED, item.status)
+            val pausedAt = item.downloadedBytes
+            delay(100)
+            task.resume(scope)
+            assertEquals(DownloadStatus.COMPLETED, withTimeout(30_000) { done.await() })
+            assertNull(item.errorMessage)
+            assertArrayEquals(payload, output.readBytes())
+            assertEquals("Chunked pause/resume must reuse single GET", 1, requests.size)
+            assertTrue(pausedAt >= 256 * 1024L)
         } finally {
             scope.cancel()
             server.stop(0)

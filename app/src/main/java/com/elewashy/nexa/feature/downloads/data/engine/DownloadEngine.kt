@@ -45,6 +45,7 @@ class DownloadEngine(
     private val bandwidth = BandwidthLimiter()
     private val tasks = ConcurrentHashMap<Long, DownloadTask>()
     private val jobs = ConcurrentHashMap<Long, Job>()
+    private val softPausingJobs = ConcurrentHashMap.newKeySet<Job>()
 
     private fun assertMainThread() {
         check(Looper.myLooper() == Looper.getMainLooper()) { "DownloadEngine command must run on main" }
@@ -63,9 +64,10 @@ class DownloadEngine(
     }
 
     private fun run(id: Long) {
-        if (jobs[id]?.isActive == true) return
+        val current = jobs[id]
+        if (current?.isActive == true && current !in softPausingJobs) return
         val task = tasks[id] ?: return
-        val previous = jobs[id]
+        val previous = current
         val job = scope.launch(start = CoroutineStart.LAZY) {
             previous?.join()
             limiter.withPermit {
@@ -86,8 +88,14 @@ class DownloadEngine(
 
     fun pause(id: Long) {
         assertMainThread()
-        tasks[id]?.pause()
-        jobs[id]?.cancel()
+        val softPaused = tasks[id]?.pauseAndReportSoftPark() == true
+        val current = jobs[id]
+        if (softPaused && current != null && current.isActive) {
+            softPausingJobs.add(current)
+            current.invokeOnCompletion { softPausingJobs.remove(current) }
+        } else {
+            current?.cancel()
+        }
     }
 
     suspend fun cancel(id: Long) {
@@ -122,6 +130,7 @@ class DownloadEngine(
      * subsequent segment requests do not stall on half-open sockets bound to the previous interface.
      */
     fun onNetworkChanged() {
+        tasks.values.forEach { it.evictParkedStream() }
         if (clientDelegate.isInitialized()) {
             client.connectionPool.evictAll()
         }

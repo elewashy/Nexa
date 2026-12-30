@@ -32,6 +32,7 @@ class DownloadTask(
     private val bufferSizeBytes: Int = SegmentDownloader.DEFAULT_BUFFER_BYTES,
     bufferPool: DownloadBufferPool? = null,
     globalWorkerPermits: Semaphore? = null,
+    private val parkedStreamIdleTimeoutMillis: Long = DEFAULT_PARKED_STREAM_IDLE_MS,
 ) {
     companion object {
         const val ERROR_FINALIZE_FAILED = "ERR_DOWNLOAD_FINALIZE_FAILED"
@@ -49,6 +50,9 @@ class DownloadTask(
         private const val MIN_STEAL_ETA_MILLIS = 400L
         private const val DEFAULT_THROTTLE_COOLDOWN_MS = 1_000L
         private const val MAX_THROTTLE_COOLDOWN_MS = 60_000L
+        private const val SOFT_PAUSE_GRACE_MS = 1_000L
+        const val DEFAULT_PARKED_STREAM_IDLE_MS = 180_000L
+        private val streamHousekeepingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         internal fun isMultiplexedProtocol(protocol: Protocol): Boolean =
             protocol == Protocol.HTTP_2 || protocol == Protocol.H2_PRIOR_KNOWLEDGE
@@ -86,11 +90,28 @@ class DownloadTask(
     @Volatile private var verifiedRestoredFile = false
     private class Run {
         @Volatile var cancelled = false
+        @Volatile var softPaused = false
+        @Volatile var parked = false
         @Volatile var terminal = false
+        @Volatile var canSoftPause: () -> Boolean = { false }
         @Volatile var job: Job? = null
+    }
+    private class ParkedStream(
+        val call: Call,
+        val response: okhttp3.Response,
+        val offset: Long,
+        val idleTimer: Job,
+    ) {
+        fun close() {
+            idleTimer.cancel()
+            try { call.cancel() } catch (_: Exception) {}
+            try { response.close() } catch (_: Exception) {}
+        }
     }
     @Volatile private var currentRun: Run? = null
     @Volatile private var writer: SegmentFileWriter? = null
+    private val parkedStreamLock = Any()
+    private var parkedStream: ParkedStream? = null
     private val partFile get() = File(item.filePath + PART_SUFFIX)
     private val speedTracker = DownloadSpeedTracker()
 
@@ -101,14 +122,18 @@ class DownloadTask(
         val previousRun = currentRun
         val previousJob = previousRun?.job
         // Ignore a duplicate start while the same transfer is still running, but allow a
-        // resume that arrives while a cancelled/failed run is still finishing its cleanup.
-        if (previousJob?.isActive == true && previousRun.cancelled.not() && !previousRun.terminal) return previousJob
+        // resume that arrives while a cancelled/soft-paused/failed run is still finishing cleanup.
+        if (previousJob?.isActive == true &&
+            !previousRun.cancelled &&
+            !previousRun.softPaused &&
+            !previousRun.terminal
+        ) return previousJob
         val run = Run()
         val job = scope.launch(Dispatchers.IO) {
             previousJob?.join()
             try {
                 coroutineContext.ensureActive()
-                if (run.cancelled) return@launch
+                if (run.cancelled || run.softPaused) return@launch
                 item.errorMessage = null
                 item.downloadSpeedBytesPerSecond = 0
                 speedTracker.reset(item.downloadedBytes)
@@ -148,9 +173,11 @@ class DownloadTask(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: StreamParkedException) {
+                // Stream was parked cleanly for lossless resume; status is already PAUSED.
             } catch (e: Exception) {
                 coroutineContext.ensureActive()
-                if (!run.cancelled) {
+                if (!run.cancelled && !run.softPaused) {
                     synchronized(stateLock) {
                         if (segments.isNotEmpty()) {
                             item.downloadedBytes = segments.sumOf { it.effectiveDownloadedBytes }
@@ -189,22 +216,56 @@ class DownloadTask(
     }
 
     fun pause() {
+        pauseAndReportSoftPark()
+    }
+
+    /**
+     * Pauses this download. Returns `true` when an active single-stream HTTP response is being
+     * parked cleanly for lossless in-session resume (allowing the caller to let the worker exit
+     * cleanly instead of hard-cancelling the socket immediately).
+     */
+    internal fun pauseAndReportSoftPark(): Boolean {
         val run = currentRun
         val alreadyCompleted = synchronized(stateLock) {
             if (item.status == DownloadStatus.COMPLETED) return@synchronized true
-            run?.cancelled = true
+            if (run != null && !run.cancelled && !run.terminal && run.canSoftPause()) {
+                run.softPaused = true
+            } else {
+                run?.cancelled = true
+            }
             false
         }
-        if (alreadyCompleted) return
-        run?.job?.cancel()
-        cancelCalls()
+        if (alreadyCompleted) return false
+        val softPausing = run != null && run.softPaused && !run.cancelled
+        if (softPausing) {
+            val targetRun = run
+            streamHousekeepingScope.launch {
+                delay(SOFT_PAUSE_GRACE_MS)
+                val shouldHardCancel = synchronized(parkedStreamLock) {
+                    if (targetRun.parked || targetRun.terminal || targetRun.cancelled) {
+                        false
+                    } else {
+                        targetRun.cancelled = true
+                        true
+                    }
+                }
+                if (shouldHardCancel) {
+                    targetRun.job?.cancel()
+                    cancelCalls()
+                }
+            }
+        } else {
+            run?.job?.cancel()
+            cancelCalls()
+        }
         synchronized(stateLock) {
-            if (item.status == DownloadStatus.COMPLETED) return
+            if (item.status == DownloadStatus.COMPLETED) return false
             item.downloadedBytes = segments.sumOf { it.effectiveDownloadedBytes }.takeIf { segments.isNotEmpty() } ?: item.downloadedBytes
             item.downloadSpeedBytesPerSecond = 0
             item.status = DownloadStatus.PAUSED
             onStatusChange(this, DownloadStatus.PAUSED)
         }
+        return softPausing
     }
 
     fun cancel(cleanupScope: CoroutineScope? = null): Job {
@@ -214,12 +275,14 @@ class DownloadTask(
             item.status = DownloadStatus.CANCELLED
             onStatusChange(this, DownloadStatus.CANCELLED)
         }
+        evictParkedStream()
         run?.job?.cancel()
         cancelCalls()
         val previous = run?.job
         val path = partFile
         val cleanup = (cleanupScope ?: CoroutineScope(Dispatchers.IO)).launch(Dispatchers.IO) {
             previous?.join()
+            evictParkedStream()
             closeAllSegmentHashers()
             path.delete()
         }
@@ -229,18 +292,73 @@ class DownloadTask(
     fun cleanup(): Job? {
         val run = currentRun
         synchronized(stateLock) { run?.cancelled = true }
+        evictParkedStream()
         val previous = run?.job
         previous?.cancel()
         cancelCalls()
         if (previous == null || previous.isCompleted) {
+            evictParkedStream()
             closeAllSegmentHashers()
             return null
         }
         // Wait for workers to stop before releasing hashers so no worker can update a closed handle.
         return CoroutineScope(Dispatchers.IO).launch {
             previous.join()
+            evictParkedStream()
             closeAllSegmentHashers()
         }
+    }
+
+    /** Closes and discards any parked HTTP stream (e.g. on network interface switch or idle expiry). */
+    internal fun evictParkedStream() {
+        val existing = synchronized(parkedStreamLock) {
+            val current = parkedStream
+            parkedStream = null
+            current
+        }
+        existing?.close()
+    }
+
+    private fun parkStream(streamScope: StreamParkingScope, offset: Long, run: Run) {
+        synchronized(parkedStreamLock) {
+            if (run.cancelled) return
+            streamScope.detach()
+            parkedStream?.close()
+            val timer = streamHousekeepingScope.launch {
+                delay(parkedStreamIdleTimeoutMillis)
+                evictParkedStream()
+            }
+            parkedStream = ParkedStream(streamScope.call, streamScope.response, offset, timer)
+            run.parked = true
+            run.terminal = true
+        }
+    }
+
+    private fun hasValidParkedStream(pending: List<DownloadSegment>): Boolean {
+        val single = pending.singleOrNull() ?: return false
+        return synchronized(parkedStreamLock) {
+            val p = parkedStream ?: return@synchronized false
+            !p.call.isCanceled() && p.offset == single.currentOffset
+        }
+    }
+
+    private fun takeValidParkedStream(pending: List<DownloadSegment>): ParkedStream? {
+        val single = pending.singleOrNull()
+        val stale: ParkedStream?
+        val valid = synchronized(parkedStreamLock) {
+            val p = parkedStream
+            parkedStream = null
+            if (p != null && single != null && !p.call.isCanceled() && p.offset == single.currentOffset) {
+                stale = null
+                p
+            } else {
+                stale = p
+                null
+            }
+        }
+        stale?.close()
+        valid?.idleTimer?.cancel()
+        return valid
     }
 
     private fun closeAllSegmentHashers() {
@@ -257,8 +375,15 @@ class DownloadTask(
     }
 
     private suspend fun fresh(run: Run) {
+        evictParkedStream()
         updateStatus(DownloadStatus.PENDING, run)
-        withDownloadCallResponse(client, DownloadHttp.request(item), calls) { initialCall, response ->
+        withManagedCallResponse(
+            call = client.newCall(DownloadHttp.request(item)),
+            existingResponse = null,
+            calls = calls,
+        ) { initialScope ->
+            val initialCall = initialScope.call
+            val response = initialScope.response
             DownloadHttp.checkStatus(response)
             if (response.code != 200) throw UnsafeResumeException("Unexpected initial response ${response.code}")
             DownloadHttp.checkEncoding(response)
@@ -296,6 +421,7 @@ class DownloadTask(
             if (total > 0) output.preAllocate()
             updateStatus(DownloadStatus.DOWNLOADING, run)
             var rangeRefusedFinal = false
+            var parkedDuringInitialFinal = false
             var firstActiveSegment: DownloadSegment? = null
             resolvedBufferPool.useBuffer { primaryBuf ->
                 if (canSplit) {
@@ -353,18 +479,25 @@ class DownloadTask(
                 if (activeSegments.size == 1) {
                     // Single-stream fast path: stream directly on this coroutine using primaryBuf
                     // without launching child coroutines or allocating multi-worker coordination state.
+                    val singleSegment = activeSegments[0]
+                    run.canSoftPause = { true }
                     val primaryPermit = resolvedGlobalPermits.tryAcquire()
                     try {
                         worker(
-                            activeSegments[0],
+                            singleSegment,
                             output,
                             run,
                             allowAsyncCommit = true,
+                            shouldParkStream = { run.softPaused },
                         ).download(
                             initialResponse = response,
                             sharedBuffer = primaryBuf,
                         )
+                    } catch (_: StreamParkedException) {
+                        parkStream(initialScope, singleSegment.currentOffset, run)
+                        return@withManagedCallResponse
                     } finally {
+                        run.canSoftPause = { false }
                         if (primaryPermit) resolvedGlobalPermits.release()
                     }
                 } else if (activeSegments.size > 1) {
@@ -372,11 +505,13 @@ class DownloadTask(
                     val rangeConfirmed = AtomicBoolean(false)
                     val initialWorkerDone = AtomicBoolean(false)
                     val initialResponseClosed = AtomicBoolean(false)
+                    val parkedDuringInitial = AtomicBoolean(false)
                     val throttled = AtomicBoolean(false)
                     val targetWorkers = AtomicInteger(effectiveMaxWorkers)
                     val throttleUntilNanos = AtomicLong(0L)
                     val nextSegId = AtomicInteger((synchronized(stateLock) { segments.maxOfOrNull { it.id } ?: 0 }) + 1)
                     val rangeJobs = mutableListOf<Job>()
+                    run.canSoftPause = { rangeRefused.get() && !initialWorkerDone.get() }
 
                     fun maybeCloseInitialResponse() {
                         if (initialWorkerDone.get() &&
@@ -441,10 +576,21 @@ class DownloadTask(
                         launch {
                             var accounted = true
                             try {
-                                worker(initialSegment, output, run, onServerThrottle = onThrottle).download(
-                                    initialResponse = response,
-                                    sharedBuffer = primaryBuf,
-                                )
+                                try {
+                                    worker(
+                                        initialSegment,
+                                        output,
+                                        run,
+                                        onServerThrottle = onThrottle,
+                                        shouldParkStream = { run.softPaused && rangeRefused.get() },
+                                    ).download(
+                                        initialResponse = response,
+                                        sharedBuffer = primaryBuf,
+                                    )
+                                } catch (_: StreamParkedException) {
+                                    parkedDuringInitial.set(true)
+                                    return@launch
+                                }
                                 initialWorkerDone.set(true)
                                 maybeCloseInitialResponse()
                                 while (!rangeRefused.get()) {
@@ -539,6 +685,18 @@ class DownloadTask(
                         }
                     }
                     rangeRefusedFinal = rangeRefused.get()
+                    parkedDuringInitialFinal = parkedDuringInitial.get()
+                    run.canSoftPause = { false }
+                }
+                if (parkedDuringInitialFinal) {
+                    val first = firstActiveSegment!!
+                    synchronized(stateLock) {
+                        segments.filter { it.startByte > first.startByte }.forEach(DownloadSegment::close)
+                        first.extendEndByte(total - 1)
+                        segments = segments.takeWhile { it.startByte <= first.startByte }
+                    }
+                    parkStream(initialScope, first.currentOffset, run)
+                    return@withManagedCallResponse
                 }
                 if (rangeRefusedFinal) {
                     // The original GET is still open at the first range boundary. Reuse it,
@@ -549,13 +707,22 @@ class DownloadTask(
                         segments.filter { it.startByte > first.startByte }.forEach(DownloadSegment::close)
                         segments = segments.takeWhile { it.startByte <= first.startByte } + tail
                     }
-                    worker(
-                        tail,
-                        output,
-                        run,
-                        allowAsyncCommit = true,
-                        allowRangeRetry = false,
-                    ).download(initialResponse = response, sharedBuffer = primaryBuf)
+                    run.canSoftPause = { true }
+                    try {
+                        worker(
+                            tail,
+                            output,
+                            run,
+                            allowAsyncCommit = true,
+                            allowRangeRetry = false,
+                            shouldParkStream = { run.softPaused },
+                        ).download(initialResponse = response, sharedBuffer = primaryBuf)
+                    } catch (_: StreamParkedException) {
+                        parkStream(initialScope, tail.currentOffset, run)
+                        return@withManagedCallResponse
+                    } finally {
+                        run.canSoftPause = { false }
+                    }
                 }
             }
             finalize(output, run)
@@ -577,7 +744,9 @@ class DownloadTask(
         verifyRestoredBytes()
         val expected = synchronized(stateLock) { segments.filter { it.downloadedBytes > 0 }.maxOfOrNull { it.startByte + it.downloadedBytes } ?: 0L }
         if (partFile.length() < expected) throw UnsafeResumeException("Partial file is shorter than saved progress")
-        if (segments.any { it.hasRemainingBytes } && (item.metadata.validator == null || item.totalBytes <= 0)) {
+        val initialPending = synchronized(stateLock) { segments.filter { it.hasRemainingBytes } }
+        val parkedAvailable = hasValidParkedStream(initialPending)
+        if (!parkedAvailable && initialPending.isNotEmpty() && (item.metadata.validator == null || item.totalBytes <= 0)) {
             throw UnsafeResumeException("Resource has no safe resume validator/length; partial data preserved")
         }
         val remainingNeeded = (item.totalBytes - partFile.length()).coerceAtLeast(0L)
@@ -593,9 +762,63 @@ class DownloadTask(
         speedTracker.reset(item.downloadedBytes)
         updateStatus(DownloadStatus.DOWNLOADING, run)
         val pending = synchronized(stateLock) { segments.filter { it.hasRemainingBytes } }
-        if (pending.isNotEmpty()) {
-            val queue = ConcurrentLinkedQueue(pending)
-            val workerCount = minOf(pending.size, maxWorkersPerDownload)
+        val parked = takeValidParkedStream(pending)
+        if (parked != null) {
+            val singleSegment = pending.single()
+            val primaryPermit = resolvedGlobalPermits.tryAcquire()
+            val adoptedCompleted = try {
+                resolvedBufferPool.useBuffer { sharedBuf ->
+                    withManagedCallResponse(
+                        call = parked.call,
+                        existingResponse = parked.response,
+                        calls = calls,
+                    ) { adoptedScope ->
+                        run.canSoftPause = { true }
+                        try {
+                            worker(
+                                singleSegment,
+                                output,
+                                run,
+                                allowAsyncCommit = true,
+                                allowRangeRetry = false,
+                                shouldParkStream = { run.softPaused },
+                            ).download(
+                                initialResponse = adoptedScope.response,
+                                sharedBuffer = sharedBuf,
+                            )
+                        } catch (_: StreamParkedException) {
+                            parkStream(adoptedScope, singleSegment.currentOffset, run)
+                            throw StreamParkedException()
+                        } finally {
+                            run.canSoftPause = { false }
+                        }
+                    }
+                }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: StreamParkedException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                if (DownloadHttp.isStorageExhausted(e)) throw e
+                // The server or network closed the idle stream while paused; fall back
+                // transparently to normal HTTP Range resumption (or matching-200 restart).
+                false
+            } finally {
+                if (primaryPermit) resolvedGlobalPermits.release()
+            }
+            if (adoptedCompleted) {
+                finalize(output, run)
+                return
+            }
+            if (item.metadata.validator == null || item.totalBytes <= 0) {
+                throw UnsafeResumeException("Resource has no safe resume validator/length; partial data preserved")
+            }
+        }
+        val remainingPending = synchronized(stateLock) { segments.filter { it.hasRemainingBytes } }
+        if (remainingPending.isNotEmpty()) {
+            val queue = ConcurrentLinkedQueue(remainingPending)
+            val workerCount = minOf(remainingPending.size, maxWorkersPerDownload)
             val multiplexedProtocol = AtomicBoolean(false)
             val throttled = AtomicBoolean(false)
             val rangeConfirmed = AtomicBoolean(false)
@@ -691,7 +914,7 @@ class DownloadTask(
                                                     }
                                                 }
                                             },
-                                            onFullResponseOnRange = fullRestart@{ response, directBuf ->
+                                            onFullResponseOnRange = fullRestart@{ streamScope, directBuf ->
                                                 if (rangeConfirmed.get()) {
                                                     return@fullRestart FullResponseOutcome.REJECT
                                                 }
@@ -716,14 +939,23 @@ class DownloadTask(
                                                 verifiedRestoredFile = true
                                                 speedTracker.reset(0L)
                                                 onProgress(this@DownloadTask)
-                                                worker(
-                                                    fullSegment,
-                                                    output,
-                                                    run,
-                                                    onProtocolDetected = onProtocol,
-                                                    allowAsyncCommit = true,
-                                                    allowRangeRetry = false,
-                                                ).download(initialResponse = response, sharedBuffer = directBuf)
+                                                run.canSoftPause = { true }
+                                                try {
+                                                    worker(
+                                                        fullSegment,
+                                                        output,
+                                                        run,
+                                                        onProtocolDetected = onProtocol,
+                                                        allowAsyncCommit = true,
+                                                        allowRangeRetry = false,
+                                                        shouldParkStream = { run.softPaused },
+                                                    ).download(initialResponse = streamScope.response, sharedBuffer = directBuf)
+                                                } catch (_: StreamParkedException) {
+                                                    parkStream(streamScope, fullSegment.currentOffset, run)
+                                                    throw StreamParkedException()
+                                                } finally {
+                                                    run.canSoftPause = { false }
+                                                }
                                                 FullResponseOutcome.HANDLED
                                             },
                                         ).download(sharedBuffer = sharedBuf)
@@ -1035,7 +1267,8 @@ class DownloadTask(
         onProtocolDetected: (Protocol) -> Unit = {},
         allowAsyncCommit: Boolean = false,
         allowRangeRetry: Boolean = true,
-        onFullResponseOnRange: (suspend (okhttp3.Response, java.nio.ByteBuffer) -> FullResponseOutcome)? = null,
+        onFullResponseOnRange: (suspend (StreamParkingScope, java.nio.ByteBuffer) -> FullResponseOutcome)? = null,
+        shouldParkStream: () -> Boolean = { false },
     ) = SegmentDownloader(
         client,
         item,
@@ -1055,13 +1288,14 @@ class DownloadTask(
         allowAsyncCommit = allowAsyncCommit,
         allowRangeRetry = allowRangeRetry,
         onFullResponseOnRange = onFullResponseOnRange,
+        shouldParkStream = shouldParkStream,
     )
 
     private fun progress(deltaBytes: Long, nowNanos: Long, run: Run) {
-        if (run.cancelled) return
+        if (run.cancelled || run.softPaused) return
         val snapshot = speedTracker.recordAndMaybeSample(deltaBytes, item.totalBytes, nowNanos) ?: return
         synchronized(stateLock) {
-            if (run.cancelled) return
+            if (run.cancelled || run.softPaused) return
             item.downloadedBytes = snapshot.totalBytes
             item.downloadSpeedBytesPerSecond = snapshot.speedBytesPerSecond
             item.etaSeconds = snapshot.etaSeconds
@@ -1089,18 +1323,18 @@ class DownloadTask(
 
     private suspend fun finalize(output: SegmentFileWriter, run: Run) {
         coroutineContext.ensureActive()
-        if (run.cancelled) return
+        if (run.cancelled || run.softPaused) return
         val bytes = synchronized(stateLock) { segments.sumOf { it.effectiveDownloadedBytes } }
         if (item.totalBytes >= 0 && bytes != item.totalBytes) throw IOException("Incomplete download: $bytes/${item.totalBytes}")
         output.force()
         output.close()
         writer = null
         coroutineContext.ensureActive()
-        if (run.cancelled) return
+        if (run.cancelled || run.softPaused) return
         if (partFile.length() != bytes) throw IOException("Output length mismatch")
         // No REPLACE_EXISTING: never delete an unrelated file that claimed the target name.
         synchronized(stateLock) {
-            if (run.cancelled) return
+            if (run.cancelled || run.softPaused) return
             try { Files.move(partFile.toPath(), File(item.filePath).toPath()) }
             catch (e: IOException) {
                 item.errorMessage = if (isOutOfSpace(e)) ERROR_INSUFFICIENT_STORAGE else ERROR_FINALIZE_FAILED
@@ -1119,7 +1353,7 @@ class DownloadTask(
 
     private fun updateStatus(status: DownloadStatus, run: Run) {
         synchronized(stateLock) {
-            if (run.cancelled) return
+            if (run.cancelled || run.softPaused) return
             if (status == DownloadStatus.FAILED || status == DownloadStatus.COMPLETED) run.terminal = true
             item.status = status
             onStatusChange(this, status)

@@ -31,7 +31,8 @@ internal class SegmentDownloader(
     private val onProtocolDetected: (okhttp3.Protocol) -> Unit = {},
     private val allowAsyncCommit: Boolean = false,
     private val allowRangeRetry: Boolean = true,
-    private val onFullResponseOnRange: (suspend (Response, ByteBuffer) -> FullResponseOutcome)? = null,
+    private val onFullResponseOnRange: (suspend (StreamParkingScope, ByteBuffer) -> FullResponseOutcome)? = null,
+    private val shouldParkStream: () -> Boolean = { false },
 ) {
     suspend fun download(
         initialResponse: Response? = null,
@@ -71,14 +72,19 @@ internal class SegmentDownloader(
                     if (currentEnd != Long.MAX_VALUE && offset > currentEnd) break
                     if (item.metadata.validator == null) throw UnsafeResumeException("Cannot resume without a resource validator")
                     var restartedFullStream = false
-                    withDownloadResponse(client, DownloadHttp.request(item, offset, currentEnd), calls) { response ->
+                    withManagedCallResponse(
+                        call = client.newCall(DownloadHttp.request(item, offset, currentEnd)),
+                        existingResponse = null,
+                        calls = calls,
+                    ) { streamScope ->
+                        val response = streamScope.response
                         if (onFullResponseOnRange != null &&
                             DownloadHttp.isSameRepresentationFullResponse(response, item.totalBytes, item.metadata.validator)
                         ) {
-                            when (onFullResponseOnRange.invoke(response, directBuffer)) {
+                            when (onFullResponseOnRange.invoke(streamScope, directBuffer)) {
                                 FullResponseOutcome.HANDLED -> {
                                     restartedFullStream = true
-                                    return@withDownloadResponse
+                                    return@withManagedCallResponse
                                 }
                                 FullResponseOutcome.CLAIMED_BY_OTHER -> throw FullRestartClaimedException()
                                 FullResponseOutcome.REJECT -> Unit
@@ -103,6 +109,8 @@ internal class SegmentDownloader(
             } catch (e: ThrottleYieldException) {
                 throw e
             } catch (e: FullRestartClaimedException) {
+                throw e
+            } catch (e: StreamParkedException) {
                 throw e
             } catch (e: UnsafeResumeException) {
                 throw e
@@ -186,6 +194,10 @@ internal class SegmentDownloader(
 
         try {
             while (true) {
+                if (shouldParkStream()) {
+                    shutdownAsyncCommitter(rethrowFailure = true)
+                    throw StreamParkedException()
+                }
                 currentJob?.ensureActive()
                 val endByte = segment.endByte
                 val remaining = if (committer != null) {
@@ -216,8 +228,13 @@ internal class SegmentDownloader(
                 activeBuf.limit(batchLimit)
                 var eof = false
                 var hitDeadline = false
+                var softPaused = false
                 var readError: java.io.IOException? = null
                 while (activeBuf.hasRemaining()) {
+                    if (shouldParkStream()) {
+                        softPaused = true
+                        break
+                    }
                     currentJob?.ensureActive()
                     if (boundedDeadline && System.nanoTime() >= deadlineNanos) {
                         hitDeadline = true
@@ -236,6 +253,10 @@ internal class SegmentDownloader(
                         break
                     }
                     if (count == 0) continue
+                    if (shouldParkStream()) {
+                        softPaused = true
+                        break
+                    }
                     // On slow links, flush promptly once the time-slice elapses so UI progress,
                     // pause responsiveness, and speed reporting stay smooth without waiting to
                     // fill a full 128 KiB batch.
@@ -275,6 +296,7 @@ internal class SegmentDownloader(
                         // fast (> ~64 MiB/s) with enough remaining bytes and no rate limit.
                         if (canUseAsync &&
                             !eof &&
+                            !softPaused &&
                             readError == null &&
                             activeLimit == 0L &&
                             filled >= capacity &&
@@ -308,6 +330,10 @@ internal class SegmentDownloader(
                         segment.status = SegmentStatus.COMPLETED
                     }
                     return
+                }
+                if (softPaused || shouldParkStream()) {
+                    shutdownAsyncCommitter(rethrowFailure = true)
+                    throw StreamParkedException()
                 }
                 if (hitDeadline || (boundedDeadline && System.nanoTime() >= deadlineNanos)) {
                     shutdownAsyncCommitter(rethrowFailure = true)
@@ -361,7 +387,16 @@ internal class SegmentDownloader(
 internal class InsufficientStorageException(message: String) : java.io.IOException(message)
 internal class ThrottleYieldException : Exception("Yielding excess worker on server throttle")
 internal class FullRestartClaimedException : Exception("Another worker claimed full-stream restart")
+internal class StreamParkedException : Exception("Stream parked for lossless pause")
 internal enum class FullResponseOutcome { HANDLED, CLAIMED_BY_OTHER, REJECT }
+
+internal class StreamParkingScope(
+    val call: Call,
+    val response: Response,
+    private val onDetach: () -> Unit,
+) {
+    fun detach() = onDetach()
+}
 
 /**
  * Bounded, zero-allocation ring-buffered committer that overlaps disk positional writes and
@@ -565,25 +600,54 @@ internal suspend fun <T> withDownloadResponse(
     request: okhttp3.Request,
     calls: MutableSet<Call>,
     block: suspend (Response) -> T,
-): T = withDownloadCallResponse(client, request, calls) { _, response -> block(response) }
+): T = withManagedCallResponse(client.newCall(request), existingResponse = null, calls = calls) { scope ->
+    block(scope.response)
+}
 
 internal suspend fun <T> withDownloadCallResponse(
     client: OkHttpClient,
     request: okhttp3.Request,
     calls: MutableSet<Call>,
     block: suspend (Call, Response) -> T,
+): T = withManagedCallResponse(client.newCall(request), existingResponse = null, calls = calls) { scope ->
+    block(scope.call, scope.response)
+}
+
+internal suspend fun <T> withManagedCallResponse(
+    call: Call,
+    existingResponse: Response?,
+    calls: MutableSet<Call>,
+    block: suspend (StreamParkingScope) -> T,
 ): T = coroutineScope {
-    val call = client.newCall(request)
+    var detached = false
+    var finished = false
     synchronized(calls) { calls.add(call) }
     // Cancels the socket while a blocking body read is in progress; one lightweight
     // coroutine per HTTP request, not per buffer.
     val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
-        try { awaitCancellation() } finally { call.cancel() }
+        try {
+            awaitCancellation()
+        } finally {
+            if (!detached && !finished) call.cancel()
+        }
     }
+    val response = try {
+        existingResponse ?: call.awaitResponse()
+    } catch (e: Throwable) {
+        synchronized(calls) { calls.remove(call) }
+        cancellation.cancel()
+        throw e
+    }
+    val scope = StreamParkingScope(call, response) { detached = true }
     try {
-        call.awaitResponse().use { block(call, it) }
+        val result = block(scope)
+        finished = true
+        result
     } finally {
         synchronized(calls) { calls.remove(call) }
+        if (!detached) {
+            response.close()
+        }
         cancellation.cancel()
     }
 }
