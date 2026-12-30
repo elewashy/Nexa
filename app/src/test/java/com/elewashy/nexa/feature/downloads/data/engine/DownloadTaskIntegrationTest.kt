@@ -1325,7 +1325,10 @@ class DownloadTaskIntegrationTest {
 
         override fun close() {
             closed = true
-            runCatching { serverSocket.close() }
+            try {
+                serverSocket.close()
+            } catch (_: Exception) {
+            }
             executor.shutdownNow()
         }
     }
