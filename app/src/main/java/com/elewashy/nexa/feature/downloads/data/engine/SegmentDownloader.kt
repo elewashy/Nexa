@@ -76,6 +76,11 @@ internal class SegmentDownloader(
                     }
                 }
                 synchronized(stateLock) { segment.status = SegmentStatus.COMPLETED }
+                // Non-probe completed segments will never hash more bytes; cache their final
+                // checksum and release the native BLAKE3 handle immediately.
+                if (deadlineNanos == Long.MAX_VALUE) {
+                    segment.close()
+                }
                 return
             } catch (e: CancellationException) {
                 throw e
@@ -109,6 +114,9 @@ internal class SegmentDownloader(
             attempt++
         }
         synchronized(stateLock) { segment.status = SegmentStatus.COMPLETED }
+        if (deadlineNanos == Long.MAX_VALUE) {
+            segment.close()
+        }
     }
 
     private suspend fun stream(response: Response, buffer: ByteBuffer, deadlineNanos: Long) {

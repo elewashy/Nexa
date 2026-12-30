@@ -338,10 +338,12 @@ class DownloadTask(
                         )
                         synchronized(stateLock) {
                             placeholder.close()
+                            // Probe segment is final once we split; cache its checksum and release
+                            // its native BLAKE3 handle immediately rather than holding it until finalize().
+                            sample.close()
                             if (sampledBytes > 0L) {
                                 segments = listOf(sample) + remainder
                             } else {
-                                sample.close()
                                 segments = remainder
                             }
                         }
