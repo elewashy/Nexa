@@ -12,6 +12,11 @@ import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.coroutines.coroutineContext
 
+/** Primitive callback avoiding boxed `Long` allocations on every 128 KiB batch. */
+internal fun interface ProgressSink {
+    fun onProgress(deltaBytes: Long, nowNanos: Long)
+}
+
 /** One fixed, disjoint range; progress is published only after a complete disk write. */
 internal class SegmentDownloader(
     private val client: OkHttpClient,
@@ -20,7 +25,7 @@ internal class SegmentDownloader(
     private val writer: SegmentFileWriter,
     private val limiter: BandwidthLimiter,
     private val stateLock: Any,
-    private val onProgress: (Long, Long) -> Unit,
+    private val onProgress: ProgressSink,
     private val calls: MutableSet<Call>,
     private val bufferSize: Int = DEFAULT_BUFFER_BYTES,
     private val retryBaseDelayMillis: Long = DEFAULT_RETRY_BASE_DELAY_MILLIS,
@@ -299,7 +304,7 @@ internal class SegmentDownloader(
                         val batchNanos = now - lastFlushNanos
                         checkSlowFlush = batchNanos >= SLOW_LINK_CHECK_THRESHOLD_NANOS
                         lastFlushNanos = now
-                        onProgress(filled.toLong(), now)
+                        onProgress.onProgress(filled.toLong(), now)
 
                         // Lazily enable ringed async commit only when a single-stream link proves
                         // fast (> ~64 MiB/s) with enough remaining bytes and no rate limit.
@@ -426,7 +431,7 @@ internal class StreamParkingScope(
 private class AsyncBatchCommitter(
     private val writer: SegmentFileWriter,
     private val segment: DownloadSegment,
-    private val onProgress: (Long, Long) -> Unit,
+    private val onProgress: ProgressSink,
     initialFreeBuffers: Array<ByteBuffer>,
 ) {
     private val capacity = initialFreeBuffers.size + 1
@@ -521,7 +526,7 @@ private class AsyncBatchCommitter(
                 segment.updateDigestAndAdvance(buf, len)
                 val now = System.nanoTime()
                 lastCommitNanos = now
-                onProgress(len.toLong(), now)
+                onProgress.onProgress(len.toLong(), now)
             } catch (t: Throwable) {
                 lock.lock()
                 try {

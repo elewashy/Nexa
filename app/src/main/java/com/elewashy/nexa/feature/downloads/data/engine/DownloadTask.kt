@@ -1323,7 +1323,7 @@ class DownloadTask(
         output,
         bandwidthLimiter,
         stateLock,
-        { delta, nowNanos -> progress(delta, nowNanos, run) },
+        ProgressSink { delta, nowNanos -> progress(delta, nowNanos, run) },
         calls,
         bufferSize = resolvedBufferPool.bufferSize,
         retryBaseDelayMillis = retryBaseDelayMillis,
