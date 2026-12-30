@@ -25,6 +25,9 @@ internal class SegmentDownloader(
     private val retryBaseDelayMillis: Long = DEFAULT_RETRY_BASE_DELAY_MILLIS,
     private val onRangeConfirmed: () -> Unit = {},
     private val bufferPool: DownloadBufferPool? = null,
+    private val onServerThrottle: (Long?) -> Unit = {},
+    private val shouldYieldOnThrottle: () -> Boolean = { false },
+    private val onProtocolDetected: (okhttp3.Protocol) -> Unit = {},
 ) {
     suspend fun download(
         initialResponse: Response? = null,
@@ -60,10 +63,12 @@ internal class SegmentDownloader(
                     stream(response, directBuffer, deadlineNanos)
                 } else {
                     val offset = segment.currentOffset
-                    if (offset > segment.endByte) break
+                    val currentEnd = segment.endByte
+                    if (currentEnd != Long.MAX_VALUE && offset > currentEnd) break
                     if (item.metadata.validator == null) throw UnsafeResumeException("Cannot resume without a resource validator")
-                    withDownloadResponse(client, DownloadHttp.request(item, offset, segment.endByte), calls) { response ->
-                        DownloadHttp.validate(response, offset, segment.endByte, item.totalBytes, item.metadata.validator)
+                    withDownloadResponse(client, DownloadHttp.request(item, offset, currentEnd), calls) { response ->
+                        DownloadHttp.validate(response, offset, currentEnd, item.totalBytes, item.metadata.validator)
+                        onProtocolDetected(response.protocol)
                         onRangeConfirmed()
                         stream(response, directBuffer, deadlineNanos)
                     }
@@ -72,9 +77,18 @@ internal class SegmentDownloader(
                 return
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ThrottleYieldException) {
+                throw e
             } catch (e: UnsafeResumeException) {
                 throw e
             } catch (e: HttpDownloadException) {
+                if (e.isServerThrottle) {
+                    val retryAfterMs = DownloadHttp.parseRetryAfterMs(e.retryAfter)
+                    onServerThrottle(retryAfterMs)
+                    if (segment.downloadedBytes == 0L && shouldYieldOnThrottle()) {
+                        throw ThrottleYieldException()
+                    }
+                }
                 if (!e.retryable) throw e
                 val offsetNow = segment.currentOffset
                 if (offsetNow - lastFailureOffset >= RETRY_PROGRESS_RESET_BYTES) attempt = 0
@@ -99,10 +113,14 @@ internal class SegmentDownloader(
         DownloadHttp.checkStatus(response)
         DownloadHttp.checkEncoding(response)
         synchronized(stateLock) { segment.status = SegmentStatus.DOWNLOADING }
+        segment.markStarted()
         val source = response.body.source()
         val boundedDeadline = deadlineNanos != Long.MAX_VALUE
         val capacity = buffer.capacity()
         var lastFlushNanos = System.nanoTime()
+        // Start with slow-flush enabled so even the first batch on a slow link flushes every
+        // 150 ms; automatically disable inner-loop clock reads while throughput exceeds ~5 MiB/s.
+        var checkSlowFlush = true
         while (true) {
             coroutineContext.ensureActive()
             val remaining = segment.remainingBytes
@@ -120,8 +138,9 @@ internal class SegmentDownloader(
             } else {
                 capacity
             }
+            val batchLimit = minOf(batchTarget.toLong(), remaining).toInt()
             buffer.clear()
-            buffer.limit(minOf(batchTarget.toLong(), remaining).toInt())
+            buffer.limit(batchLimit)
             var eof = false
             var hitDeadline = false
             var readError: java.io.IOException? = null
@@ -147,7 +166,8 @@ internal class SegmentDownloader(
                 // On slow links, flush promptly once the time-slice elapses so UI progress,
                 // pause responsiveness, and speed reporting stay smooth without waiting to
                 // fill a full 128 KiB batch.
-                if (buffer.position() >= MIN_BUFFER_BYTES &&
+                if (checkSlowFlush &&
+                    buffer.position() >= MIN_BUFFER_BYTES &&
                     System.nanoTime() - lastFlushNanos >= SLOW_FLUSH_INTERVAL_NANOS
                 ) {
                     break
@@ -163,12 +183,15 @@ internal class SegmentDownloader(
                 writer.writeAt(position, buffer)
                 buffer.rewind()
                 segment.updateDigestAndAdvance(buffer, filled)
-                lastFlushNanos = System.nanoTime()
+                val now = System.nanoTime()
+                checkSlowFlush = (now - lastFlushNanos) >= SLOW_LINK_CHECK_THRESHOLD_NANOS
+                lastFlushNanos = now
                 onProgress(filled.toLong())
             }
             if (readError != null) throw readError
             if (eof) {
                 if (segment.endByte != Long.MAX_VALUE) {
+                    if (segment.remainingBytes == 0L) return
                     throw EOFException("Response ended before the requested range was complete")
                 }
                 synchronized(stateLock) {
@@ -187,7 +210,7 @@ internal class SegmentDownloader(
                 return
             }
             if (filled > 0 && limiter.isLimited && segment.hasRemainingBytes) {
-                limiter.throttle(filled)
+                limiter.throttleAfter(filled)
             }
         }
     }
@@ -205,6 +228,7 @@ internal class SegmentDownloader(
         const val MIN_BUFFER_BYTES = 8 * 1024
         const val THROTTLED_BATCH_BYTES = 32 * 1024
         const val SLOW_FLUSH_INTERVAL_NANOS = 150_000_000L
+        private const val SLOW_LINK_CHECK_THRESHOLD_NANOS = 25_000_000L
         const val DEFAULT_RETRY_BASE_DELAY_MILLIS = 500L
         const val MAX_ATTEMPTS = 5
         const val RETRY_PROGRESS_RESET_BYTES = 256 * 1024L
@@ -217,12 +241,20 @@ internal class SegmentDownloader(
 }
 
 internal class InsufficientStorageException(message: String) : java.io.IOException(message)
+internal class ThrottleYieldException : Exception("Yielding excess worker on server throttle")
 
 internal suspend fun <T> withDownloadResponse(
     client: OkHttpClient,
     request: okhttp3.Request,
     calls: MutableSet<Call>,
     block: suspend (Response) -> T,
+): T = withDownloadCallResponse(client, request, calls) { _, response -> block(response) }
+
+internal suspend fun <T> withDownloadCallResponse(
+    client: OkHttpClient,
+    request: okhttp3.Request,
+    calls: MutableSet<Call>,
+    block: suspend (Call, Response) -> T,
 ): T = coroutineScope {
     val call = client.newCall(request)
     synchronized(calls) { calls.add(call) }
@@ -232,7 +264,7 @@ internal suspend fun <T> withDownloadResponse(
         try { awaitCancellation() } finally { call.cancel() }
     }
     try {
-        call.awaitResponse().use { block(it) }
+        call.awaitResponse().use { block(call, it) }
     } finally {
         synchronized(calls) { calls.remove(call) }
         cancellation.cancel()

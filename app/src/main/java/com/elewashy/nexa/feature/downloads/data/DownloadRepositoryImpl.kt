@@ -253,6 +253,7 @@ class DownloadRepositoryImpl @Inject constructor(
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     }
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastValidatedNetwork: Network? = null
 
     // ── Initialisation ────────────────────────────────────────────────
 
@@ -1576,14 +1577,29 @@ class DownloadRepositoryImpl @Inject constructor(
 
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                 if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                    appScope.launch(Dispatchers.Main.immediate) { handleNetworkAvailable() }
+                    appScope.launch(Dispatchers.Main.immediate) {
+                        val previous = lastValidatedNetwork
+                        lastValidatedNetwork = network
+                        if (previous != null && previous != network) {
+                            // Network switched (e.g. Wi-Fi <-> cellular): evict stale idle sockets.
+                            engine.onNetworkChanged()
+                        }
+                        handleNetworkAvailable()
+                    }
                 }
             }
 
             override fun onLost(network: Network) {
                 appScope.launch(Dispatchers.Main.immediate) {
                     val activeNetwork = connectivityManager.activeNetwork
-                    if (activeNetwork != null && activeNetwork != network) return@launch
+                    if (activeNetwork != null && activeNetwork != network) {
+                        // Active interface switched to another network; drop stale pooled sockets.
+                        lastValidatedNetwork = activeNetwork
+                        engine.onNetworkChanged()
+                        return@launch
+                    }
+                    lastValidatedNetwork = null
+                    engine.onNetworkChanged()
                     downloadItems.values.filter { it.status in ACTIVE_STATUSES }.forEach { item ->
                         item.wasWaitingForNetwork = true
                         engine.pause(item.id)

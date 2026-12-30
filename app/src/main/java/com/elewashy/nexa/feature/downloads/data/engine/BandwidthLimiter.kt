@@ -39,7 +39,19 @@ class BandwidthLimiter(initialBytesPerSecond: Long = 0L) {
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    suspend fun throttle(bytes: Int) {
+    suspend fun throttle(bytes: Int) = pace(bytes, waitForSlotEnd = false)
+
+    /**
+     * Post-write pacing variant: reserves the transmission window for [bytes] that were just
+     * written and waits until the end of that window before the caller reads the next chunk.
+     * Eliminates initial burst overshoot while ensuring pause/cancel during sleep never discards
+     * bytes already read from the socket.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal suspend fun throttleAfter(bytes: Int) = pace(bytes, waitForSlotEnd = true)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun pace(bytes: Int, waitForSlotEnd: Boolean) {
         if (bytes <= 0 || bytesPerSecond <= 0L) return
         while (true) {
             var waitNanos = 0L
@@ -66,8 +78,10 @@ class BandwidthLimiter(initialBytesPerSecond: Long = 0L) {
                     val duration = (bytes.toDouble() * NANOS_PER_SECOND / limit)
                         .toLong()
                         .coerceAtLeast(1L)
-                    nextAvailableNanos = slotStart + duration
-                    waitNanos = (slotStart - now).coerceAtLeast(0L)
+                    val slotEnd = slotStart + duration
+                    nextAvailableNanos = slotEnd
+                    val targetNanos = if (waitForSlotEnd) slotEnd else slotStart
+                    waitNanos = (targetNanos - now).coerceAtLeast(0L)
                     reserved = true
                     if (waitNanos > 0L) {
                         observedGen = generation

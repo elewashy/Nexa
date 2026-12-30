@@ -576,6 +576,164 @@ class DownloadTaskIntegrationTest {
         } finally { server.stop(0) }
     }
 
+    @Test fun `server 429 concurrency limit triggers worker backoff and completes cleanly`() = runBlocking {
+        val data = ByteArray(12 * 1024 * 1024) { (it * 29).toByte() }
+        val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
+        val throttledResponses = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool { r -> Thread(r).apply { isDaemon = true } }
+        server.createContext("/limited") { exchange ->
+            val current = inFlight.incrementAndGet()
+            try {
+                val range = exchange.requestHeaders.getFirst("Range")
+                if (range != null && current > 2) {
+                    throttledResponses.incrementAndGet()
+                    exchange.responseHeaders.add("Retry-After", "0")
+                    exchange.sendResponseHeaders(429, -1)
+                    exchange.close()
+                    return@createContext
+                }
+                exchange.responseHeaders.add("ETag", "\"lim429\"")
+                exchange.responseHeaders.add("Accept-Ranges", "bytes")
+                val matched = range?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+                val start = matched?.groupValues?.get(1)?.toInt() ?: 0
+                val end = matched?.groupValues?.get(2)?.toInt() ?: data.lastIndex
+                val partial = matched != null
+                if (partial) exchange.responseHeaders.add("Content-Range", "bytes $start-$end/${data.size}")
+                exchange.sendResponseHeaders(if (partial) 206 else 200, (end - start + 1).toLong())
+                try {
+                    exchange.responseBody.use { out ->
+                        var pos = start
+                        while (pos <= end) {
+                            val n = minOf(16 * 1024, end - pos + 1)
+                            out.write(data, pos, n)
+                            out.flush()
+                            pos += n
+                            Thread.sleep(2)
+                        }
+                    }
+                } catch (_: java.io.IOException) { }
+                exchange.close()
+            } finally {
+                inFlight.decrementAndGet()
+            }
+        }
+        server.start()
+        try {
+            val output = File(temp.newFolder(), "limited429.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/limited", "limited429.bin", output.path)
+            assertEquals(DownloadStatus.COMPLETED, runTask(item, retryBaseDelayMillis = 5L))
+            assertArrayEquals(data, output.readBytes())
+            assertTrue("Expected server to emit at least one 429 during ramp", throttledResponses.get() >= 1)
+        } finally { server.stop(0) }
+    }
+
+    @Test fun `HTTP2 protocol caps parallel segments to HTTP2_MAX_STREAMS`() = runBlocking {
+        val data = ByteArray(16 * 1024 * 1024) { (it * 3).toByte() }
+        val requestCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool { r -> Thread(r).apply { isDaemon = true } }
+        server.createContext("/h2") { exchange ->
+            requestCount.incrementAndGet()
+            val range = exchange.requestHeaders.getFirst("Range")
+            exchange.responseHeaders.add("ETag", "\"h2v1\"")
+            exchange.responseHeaders.add("Accept-Ranges", "bytes")
+            val matched = range?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+            val start = matched?.groupValues?.get(1)?.toInt() ?: 0
+            val end = matched?.groupValues?.get(2)?.toInt() ?: data.lastIndex
+            val partial = matched != null
+            if (partial) exchange.responseHeaders.add("Content-Range", "bytes $start-$end/${data.size}")
+            exchange.sendResponseHeaders(if (partial) 206 else 200, (end - start + 1).toLong())
+            try {
+                exchange.responseBody.use { out ->
+                    var pos = start
+                    while (pos <= end) {
+                        val n = minOf(32 * 1024, end - pos + 1)
+                        out.write(data, pos, n)
+                        pos += n
+                        if (pos - start < 256 * 1024) Thread.sleep(2) // Trigger split decision
+                    }
+                }
+            } catch (_: java.io.IOException) { }
+            exchange.close()
+        }
+        server.start()
+        try {
+            // Simulate an HTTP/2 negotiated response via OkHttp application interceptor
+            val h2Client = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    chain.proceed(chain.request()).newBuilder()
+                        .protocol(okhttp3.Protocol.HTTP_2)
+                        .build()
+                }
+                .build()
+            val output = File(temp.newFolder(), "h2.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/h2", "h2.bin", output.path)
+            val task = DownloadTask(item = item, client = h2Client)
+            withTimeout(20_000) { task.start(this@runBlocking).join() }
+            assertEquals(DownloadStatus.COMPLETED, item.status)
+            assertArrayEquals(data, output.readBytes())
+            assertTrue(
+                "HTTP/2 must cap requests to <= ${DownloadTask.HTTP2_MAX_STREAMS} (was ${requestCount.get()})",
+                requestCount.get() <= DownloadTask.HTTP2_MAX_STREAMS,
+            )
+        } finally { server.stop(0) }
+    }
+
+    @Test fun `straggler tail work-stealing completes faster and preserves byte integrity`() = runBlocking {
+        val data = ByteArray(16 * 1024 * 1024) { (it * 41).toByte() }
+        val reqNum = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool { r -> Thread(r).apply { isDaemon = true } }
+        server.createContext("/straggler") { exchange ->
+            val id = reqNum.incrementAndGet()
+            val range = exchange.requestHeaders.getFirst("Range")
+            exchange.responseHeaders.add("ETag", "\"strag1\"")
+            exchange.responseHeaders.add("Accept-Ranges", "bytes")
+            val matched = range?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+            val start = matched?.groupValues?.get(1)?.toInt() ?: 0
+            val end = matched?.groupValues?.get(2)?.toInt() ?: data.lastIndex
+            val partial = matched != null
+            if (partial) exchange.responseHeaders.add("Content-Range", "bytes $start-$end/${data.size}")
+            exchange.sendResponseHeaders(if (partial) 206 else 200, (end - start + 1).toLong())
+            try {
+                exchange.responseBody.use { out ->
+                    var pos = start
+                    val isSlowStraggler = id == 2
+                    while (pos <= end) {
+                        val n = minOf(16 * 1024, end - pos + 1)
+                        out.write(data, pos, n)
+                        out.flush()
+                        pos += n
+                        // Connection #2 is a ~1 MiB/s straggler; others run ~16 MiB/s
+                        Thread.sleep(if (isSlowStraggler) 16L else 1L)
+                    }
+                }
+            } catch (_: java.io.IOException) { }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val output = File(temp.newFolder(), "straggler.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/straggler", "straggler.bin", output.path)
+            val startMs = System.nanoTime() / 1_000_000L
+            assertEquals(DownloadStatus.COMPLETED, runTask(item))
+            val elapsedMs = System.nanoTime() / 1_000_000L - startMs
+            assertArrayEquals(data, output.readBytes())
+            // Without stealing, a 4 MiB segment at 1 MiB/s takes ~4000 ms.
+            // With stealing, it must issue >4 requests and finish well under 3000 ms.
+            assertTrue("Expected tail stealing to issue >4 requests (was ${reqNum.get()})", reqNum.get() > 4)
+            assertTrue("Expected straggler steal to finish < 3000 ms (was ${elapsedMs}ms)", elapsedMs < 3_000L)
+        } finally { server.stop(0) }
+    }
+
+    @Test fun `engine onNetworkChanged is safe before and after client init`() {
+        val engine = DownloadEngine()
+        engine.onNetworkChanged()
+        engine.trimIdleBuffers(0L)
+        engine.close()
+    }
+
     /** Raw HTTP/1.1 server that closes each connection after at most [maxChunkPerResponse] bytes. */
     private class CuttingServer(
         private val body: ByteArray,

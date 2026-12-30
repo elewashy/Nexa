@@ -29,13 +29,14 @@ class DownloadEngine(
     private val activeDownloads = AtomicInteger(0)
     private val clientDelegate = lazy {
         OkHttpClient.Builder()
-            .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 16 })
-            .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
+            .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 24 })
+            .connectionPool(ConnectionPool(24, 2, TimeUnit.MINUTES))
             .addNetworkInterceptor(DownloadHttp.redirectCredentials)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
     private val client by clientDelegate
@@ -115,6 +116,16 @@ class DownloadEngine(
     }
 
     fun updateSpeedLimit(bytesPerSecond: Long) = bandwidth.updateLimit(bytesPerSecond)
+
+    /**
+     * Evicts idle pooled sockets after a network interface switch (e.g. Wi-Fi <-> cellular) so
+     * subsequent segment requests do not stall on half-open sockets bound to the previous interface.
+     */
+    fun onNetworkChanged() {
+        if (clientDelegate.isInitialized()) {
+            client.connectionPool.evictAll()
+        }
+    }
 
     fun restoreTask(item: DownloadItem, restoredSegments: List<PersistedSegment> = emptyList()) {
         tasks.putIfAbsent(item.id, createTask(item, restoredSegments))
