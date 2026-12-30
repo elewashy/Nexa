@@ -21,7 +21,10 @@ strip = "symbols"
 opt-level = 3
 
 [profile.release.package.nexa-native-jni]
-opt-level = 2
+opt-level = 3
+
+[profile.release.package.blake3]
+opt-level = 3
 
 [profile.bench]
 opt-level = 3

@@ -2,7 +2,9 @@ package com.elewashy.nexa.feature.downloads.data
 
 import android.os.SystemClock
 import android.app.Service
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.content.Intent
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
@@ -153,8 +155,11 @@ class DownloadRepositoryImpl @Inject constructor(
     private val restoredSegmentCache = ConcurrentHashMap<Long, List<PersistedSegment>>()
 
     private val engine: DownloadEngine by lazy {
+        val pool = com.elewashy.nexa.feature.downloads.data.engine.DownloadBufferPool.forAndroidContext(context)
         DownloadEngine(
             maxConcurrentDownloads = 3,
+            bufferSizeBytes = pool.bufferSize,
+            bufferPool = pool,
             refreshLink = { item ->
                 refreshDownloadLink?.invoke(item)
                     ?: LinkRefreshResult.Unsupported
@@ -185,7 +190,28 @@ class DownloadRepositoryImpl @Inject constructor(
                     emit(force = true)
                 }
             }
-        ).also { Log.d(TAG, "Download engine initialised") }
+        ).also { createdEngine ->
+            try {
+                (context.applicationContext ?: context).registerComponentCallbacks(
+                    object : ComponentCallbacks2 {
+                        override fun onTrimMemory(level: Int) {
+                            createdEngine.trimMemory(level)
+                        }
+
+                        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+                        @Deprecated("Deprecated in Android API 34")
+                        @Suppress("DEPRECATION")
+                        override fun onLowMemory() {
+                            createdEngine.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+                        }
+                    },
+                )
+            } catch (_: Exception) {
+                // Non-fatal in minimal test contexts where component callbacks are unavailable.
+            }
+            Log.d(TAG, "Download engine initialised (buf=${pool.bufferSize}, maxGlobalWorkers=${pool.maxGlobalWorkers})")
+        }
     }
 
     // ── Service binding (for foreground lifecycle only) ───────────────
@@ -211,6 +237,12 @@ class DownloadRepositoryImpl @Inject constructor(
      */
     private val lastNotificationUpdateById = mutableMapOf<Long, Long>()
 
+    /**
+     * Last batched-persistence mark per download so high-throughput progress ticks do not hammer
+     * SQLite WAL every 500 ms. Structural status transitions always persist immediately.
+     */
+    private val lastPersistMarkById = mutableMapOf<Long, Long>()
+
     /** UI emission throttle state — see [emit]. Main thread only. */
     private var lastUiEmitTime = 0L
     private var uiEmitPending = false
@@ -221,6 +253,7 @@ class DownloadRepositoryImpl @Inject constructor(
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     }
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastValidatedNetwork: Network? = null
 
     // ── Initialisation ────────────────────────────────────────────────
 
@@ -392,7 +425,7 @@ class DownloadRepositoryImpl @Inject constructor(
         }
         items.forEach { item ->
             item.wasWaitingForNetwork = false
-            if (engine.hasTask(item.id)) engine.pause(item.id) else updateStatus(item, DownloadStatus.PAUSED)
+            if (engine.hasTask(item.id)) engine.pause(item.id, allowStreamPark = false) else updateStatus(item, DownloadStatus.PAUSED)
         }
     }
 
@@ -780,6 +813,7 @@ class DownloadRepositoryImpl @Inject constructor(
                 cancelAutoRetry(item.id)
                 restoredSegmentCache.remove(item.id)
                 lastNotificationUpdateById.remove(item.id)
+                lastPersistMarkById.remove(item.id)
                 emit(force = true) // Item removed — structural change, show it now
                 stopServiceIfIdle()
             }
@@ -817,6 +851,8 @@ class DownloadRepositoryImpl @Inject constructor(
                 // Completion is terminal — drop the resume cache and finished engine task so
                 // completed items do not retain DownloadTask/Job instances in memory.
                 restoredSegmentCache.remove(item.id)
+                lastNotificationUpdateById.remove(item.id)
+                lastPersistMarkById.remove(item.id)
                 engine.evictFinished(item.id)
                 updateStatus(item, DownloadStatus.COMPLETED)
                 scanMediaFile(item.filePath, item.mimeType)
@@ -837,6 +873,7 @@ class DownloadRepositoryImpl @Inject constructor(
                     reservedFileNames.remove(item.fileName)
                     restoredSegmentCache.remove(item.id)
                     lastNotificationUpdateById.remove(item.id)
+                    lastPersistMarkById.remove(item.id)
                     notifManager.cancelNotification(item.id)
                     notifManager.updateSummary()
                     store.postDelete(item.id)
@@ -1041,6 +1078,7 @@ class DownloadRepositoryImpl @Inject constructor(
             lastNotificationUpdateById[item.id] = SystemClock.elapsedRealtime()
         } else {
             lastNotificationUpdateById.remove(item.id)
+            lastPersistMarkById.remove(item.id)
         }
 
         if (newStatus == DownloadStatus.MISSING) {
@@ -1071,6 +1109,7 @@ class DownloadRepositoryImpl @Inject constructor(
                                         downloadItems.remove(id)
                                         engine.remove(id)
                                         lastNotificationUpdateById.remove(id)
+                                        lastPersistMarkById.remove(id)
                                     }
                                     notifManager.updateSummary()
                                     emit(force = true)
@@ -1111,9 +1150,14 @@ class DownloadRepositoryImpl @Inject constructor(
             notifManager.renderChild(item)
         }
 
-        // Hot path: only mark the id dirty — the store's batch loop persists
-        // coalesced progress, never one write per tick.
-        store.markProgress(item.id)
+        // Hot path: coalesce Room progress checkpoints to ~1.5 s intervals to avoid
+        // saturating flash storage with WAL fsyncs during high-speed downloads.
+        // Structural transitions (pause/complete/fail) still persist immediately.
+        val lastPersist = lastPersistMarkById[item.id] ?: 0L
+        if (now - lastPersist >= PROGRESS_PERSIST_INTERVAL_MS) {
+            lastPersistMarkById[item.id] = now
+            store.markProgress(item.id)
+        }
     }
 
     /**
@@ -1153,15 +1197,7 @@ class DownloadRepositoryImpl @Inject constructor(
     private fun pushSnapshot() {
         _downloads.value = downloadItems.values
             .map { it.copy() }
-            .sortedWith(
-                compareBy<DownloadItem> {
-                    when (it.status) {
-                        DownloadStatus.DOWNLOADING -> 0
-                        DownloadStatus.PENDING -> 1
-                        else -> 2
-                    }
-                }.thenByDescending { it.createdAt }
-            )
+            .sortedWith(DOWNLOAD_DISPLAY_ORDER)
     }
 
     // ===================================================================
@@ -1533,17 +1569,32 @@ class DownloadRepositoryImpl @Inject constructor(
 
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                 if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                    appScope.launch(Dispatchers.Main.immediate) { handleNetworkAvailable() }
+                    appScope.launch(Dispatchers.Main.immediate) {
+                        val previous = lastValidatedNetwork
+                        lastValidatedNetwork = network
+                        if (previous != null && previous != network) {
+                            // Network switched (e.g. Wi-Fi <-> cellular): evict stale idle sockets.
+                            engine.onNetworkChanged()
+                        }
+                        handleNetworkAvailable()
+                    }
                 }
             }
 
             override fun onLost(network: Network) {
                 appScope.launch(Dispatchers.Main.immediate) {
                     val activeNetwork = connectivityManager.activeNetwork
-                    if (activeNetwork != null && activeNetwork != network) return@launch
+                    if (activeNetwork != null && activeNetwork != network) {
+                        // Active interface switched to another network; drop stale pooled sockets.
+                        lastValidatedNetwork = activeNetwork
+                        engine.onNetworkChanged()
+                        return@launch
+                    }
+                    lastValidatedNetwork = null
+                    engine.onNetworkChanged()
                     downloadItems.values.filter { it.status in ACTIVE_STATUSES }.forEach { item ->
                         item.wasWaitingForNetwork = true
-                        engine.pause(item.id)
+                        engine.pause(item.id, allowStreamPark = false)
                     }
                 }
             }
@@ -1687,11 +1738,24 @@ class DownloadRepositoryImpl @Inject constructor(
         /** Minimum interval between notification updates (ms) to avoid Android rate limiting. */
         private const val NOTIFICATION_THROTTLE_MS = 500L
 
+        /** Minimum interval between batched Room progress checkpoints during active transfer. */
+        private const val PROGRESS_PERSIST_INTERVAL_MS = 1_500L
+
         /** Minimum interval between UI list emissions — terminal events bypass it. */
         private const val UI_EMIT_THROTTLE_MS = 500L
 
         /** Statuses that count as "active" for duplicate-URL detection. */
         private val ACTIVE_STATUSES = setOf(DownloadStatus.DOWNLOADING, DownloadStatus.PENDING)
+
+        /** Stable display order reused on every UI emission to avoid per-tick comparator allocation. */
+        private val DOWNLOAD_DISPLAY_ORDER: Comparator<DownloadItem> =
+            compareBy<DownloadItem> {
+                when (it.status) {
+                    DownloadStatus.DOWNLOADING -> 0
+                    DownloadStatus.PENDING -> 1
+                    else -> 2
+                }
+            }.thenByDescending { it.createdAt }
 
         /** Automatic retry backoff schedule — one attempt per entry. */
         private val AUTO_RETRY_DELAYS_MS = longArrayOf(3_000L, 15_000L, 60_000L)
@@ -1706,6 +1770,7 @@ class DownloadRepositoryImpl @Inject constructor(
             DownloadTask.ERROR_STORAGE_PERMISSION,
             DownloadTask.ERROR_LINK_REFRESH_FAILED,
             DownloadTask.ERROR_SOURCE_UNAVAILABLE,
+            DownloadTask.ERROR_INSUFFICIENT_STORAGE,
         )
     }
 

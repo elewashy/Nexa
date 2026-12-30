@@ -123,6 +123,13 @@ static ENGINES: LazyLock<RwLock<HashMap<i64, Arc<LoadedEngine>>>> =
 static CANCEL_TOKENS: LazyLock<RwLock<HashMap<i64, Arc<AtomicBool>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
+pub(crate) fn resolve_cancel_token(token: jlong) -> Option<Arc<AtomicBool>> {
+    if token <= 0 {
+        return None;
+    }
+    CANCEL_TOKENS.read().ok()?.get(&token).cloned()
+}
+
 fn jni_guard<T, F>(default: T, f: F) -> T
 where
     F: FnOnce() -> T,
@@ -384,14 +391,7 @@ pub extern "system" fn Java_com_elewashy_nexa_nativebridge_NexaNative_nativeComp
         let custom_key = get_string(&mut env, &custom_source_key);
         let snap_path = get_string(&mut env, &snapshot_path);
         let snap_key = get_string(&mut env, &snapshot_key).unwrap_or_default();
-        let cancel_arc = if cancel_token > 0 {
-            CANCEL_TOKENS
-                .read()
-                .ok()
-                .and_then(|m| m.get(&cancel_token).cloned())
-        } else {
-            None
-        };
+        let cancel_arc = resolve_cancel_token(cancel_token);
         let cancel_ref = cancel_arc.as_deref();
 
         let mut builder = EngineBuilder::new();

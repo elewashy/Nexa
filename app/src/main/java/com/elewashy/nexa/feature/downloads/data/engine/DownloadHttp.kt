@@ -1,10 +1,13 @@
 package com.elewashy.nexa.feature.downloads.data.engine
 
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
-import okhttp3.Request
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import java.time.OffsetDateTime
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 internal data class ContentRange(val start: Long, val end: Long, val total: Long) {
     companion object {
@@ -20,22 +23,34 @@ internal data class ContentRange(val start: Long, val end: Long, val total: Long
 }
 
 internal object DownloadHttp {
+    private const val MAX_RETRY_AFTER_MS = 300_000L
+    private const val POSIX_EFBIG = 27
+    private const val POSIX_ENOSPC = 28
+    private const val POSIX_EDQUOT = 122
+
     fun request(item: DownloadItem, start: Long? = null, end: Long? = null): Request {
-        val builder = Request.Builder().url(item.metadata.resolvedUrl ?: item.url)
-            .tag(okhttp3.HttpUrl::class.java, item.url.toHttpUrl())
-        require(item.metadata.method == "GET") { "WebView request body is unavailable; refusing to replay ${item.metadata.method} as GET" }
-        item.metadata.headers.forEach { (name, value) -> builder.addHeader(name, value) }
+        val metadata = item.metadata
+        require(metadata.method == "GET") { "WebView request body is unavailable; refusing to replay ${metadata.method} as GET" }
+        val source = item.url.toHttpUrl()
+        val resolved = metadata.resolvedUrl
+        val target = if (resolved == null || resolved == item.url) source else resolved.toHttpUrl()
+        val builder = Request.Builder().url(target)
+            .tag(okhttp3.HttpUrl::class.java, source)
+        val headers = metadata.headers
+        if (headers.isNotEmpty()) {
+            headers.forEach { (name, value) -> builder.addHeader(name, value) }
+        }
         fun fallback(name: String, value: String?) {
-            if (value != null && item.metadata.headers.keys.none { it.equals(name, true) }) builder.header(name, value)
+            if (value != null && (headers.isEmpty() || headers.keys.none { it.equals(name, true) })) {
+                builder.header(name, value)
+            }
         }
         fallback("User-Agent", item.userAgent)
         fallback("Referer", item.referer)
         fallback("Origin", item.origin)
         fallback("Cookie", item.cookies)
         // Range positions refer to the identity representation, not a compressed wire body.
-        val source = item.url.toHttpUrl()
-        val target = (item.metadata.resolvedUrl ?: item.url).toHttpUrl()
-        if (source.scheme != target.scheme || source.host != target.host || source.port != target.port) {
+        if (source !== target && (source.scheme != target.scheme || source.host != target.host || source.port != target.port)) {
             builder.removeHeader("Authorization").removeHeader("Cookie").removeHeader("Proxy-Authorization")
         }
         builder.header("Accept-Encoding", "identity")
@@ -46,7 +61,7 @@ internal object DownloadHttp {
             .removeHeader("Transfer-Encoding")
         if (start != null) {
             builder.header("Range", "bytes=$start-${end ?: ""}")
-            item.metadata.validator?.let { builder.header("If-Range", it) }
+            metadata.validator?.let { builder.header("If-Range", it) }
         }
         return builder.get().build()
     }
@@ -65,6 +80,31 @@ internal object DownloadHttp {
         if (returned != null && returned != validator) throw UnsafeResumeException("Resource validator changed")
     }
 
+    /**
+     * Returns `true` when a `Range` request received an HTTP `200 OK` full-body response for the
+     * exact same identity representation (same strong validator and matching length). This
+     * distinguishes servers/CDNs that ignore `Range` (even when advertising `Accept-Ranges: bytes`)
+     * from servers that returned `200 OK` because `If-Range` failed after the file changed.
+     */
+    fun isSameRepresentationFullResponse(
+        response: Response,
+        expectedTotal: Long,
+        validator: String?,
+    ): Boolean {
+        if (response.code != 200) return false
+        if (response.header("Content-Encoding")?.let { !it.equals("identity", true) } == true) return false
+        val expectedValidator = validator ?: return false
+        val returned = if (expectedValidator.startsWith('"')) {
+            response.header("ETag")
+        } else {
+            response.header("Last-Modified")
+        }
+        if (returned != expectedValidator) return false
+        val length = response.body.contentLength()
+        if (expectedTotal > 0L && length != expectedTotal) return false
+        return true
+    }
+
     val redirectCredentials = okhttp3.Interceptor { chain ->
         val request = chain.request()
         val original = request.tag(okhttp3.HttpUrl::class.java)
@@ -78,10 +118,26 @@ internal object DownloadHttp {
         val modified = response.header("Last-Modified") ?: return null
         val date = response.header("Date") ?: return null
         return runCatching {
-            val format = java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME
-            val age = java.time.ZonedDateTime.parse(date, format).toEpochSecond() -
-                java.time.ZonedDateTime.parse(modified, format).toEpochSecond()
+            val age = ZonedDateTime.parse(date, DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond() -
+                ZonedDateTime.parse(modified, DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond()
             modified.takeIf { age >= 60 }
+        }.getOrNull()
+    }
+
+    /**
+     * Parses RFC 9110 §10.2.3 `Retry-After` in either delta-seconds or HTTP-date form,
+     * clamped to `[0, 300_000]` ms. Returns `null` if absent or unparseable.
+     */
+    fun parseRetryAfterMs(header: String?, nowEpochMs: Long = System.currentTimeMillis()): Long? {
+        val trimmed = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        trimmed.toLongOrNull()?.let { seconds ->
+            return (seconds.coerceAtLeast(0L) * 1000L).coerceAtMost(MAX_RETRY_AFTER_MS)
+        }
+        return runCatching {
+            val targetMs = OffsetDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME)
+                .toInstant()
+                .toEpochMilli()
+            (targetMs - nowEpochMs).coerceIn(0L, MAX_RETRY_AFTER_MS)
         }.getOrNull()
     }
 
@@ -94,9 +150,48 @@ internal object DownloadHttp {
             throw UnsafeResumeException("Server ignored identity encoding")
         }
     }
+
+    /** Detects storage exhaustion (`ENOSPC`, `EDQUOT`, `EFBIG`) across Android `ErrnoException` and JVM chains. */
+    fun isStorageExhausted(error: Throwable?): Boolean {
+        var current = error
+        var depth = 0
+        while (current != null && depth < 16) {
+            if (current is InsufficientStorageException) return true
+            if (isStorageErrno(current)) return true
+            val message = current.message.orEmpty()
+            if (message.contains("No space left on device", ignoreCase = true) ||
+                message.contains("ENOSPC", ignoreCase = true) ||
+                message.contains("EDQUOT", ignoreCase = true) ||
+                message.contains("Disk quota exceeded", ignoreCase = true) ||
+                message.contains("Quota exceeded", ignoreCase = true)
+            ) return true
+            current = current.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun isStorageErrno(error: Throwable): Boolean = try {
+        if (error is android.system.ErrnoException) {
+            val errno = error.errno
+            errno != 0 && (
+                errno == android.system.OsConstants.ENOSPC ||
+                    errno == android.system.OsConstants.EDQUOT ||
+                    errno == android.system.OsConstants.EFBIG ||
+                    errno == POSIX_ENOSPC ||
+                    errno == POSIX_EDQUOT ||
+                    errno == POSIX_EFBIG
+                )
+        } else {
+            false
+        }
+    } catch (_: Throwable) {
+        false
+    }
 }
 
 internal class UnsafeResumeException(message: String) : IOException(message)
 internal class HttpDownloadException(val code: Int, val retryAfter: String?) : IOException("HTTP $code") {
     val retryable get() = code == 408 || code == 429 || code in 500..599
+    val isServerThrottle get() = code == 429 || code == 503
 }

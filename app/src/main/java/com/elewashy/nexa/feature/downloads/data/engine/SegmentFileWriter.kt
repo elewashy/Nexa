@@ -47,7 +47,8 @@ class SegmentFileWriter(private val filePath: String, private val totalSize: Lon
         }
     }
 
-    fun force() = ensureOpen().force(true)
+    /** Flushes written data and file-size metadata (`fdatasync`) before closing and renaming. */
+    fun force() = ensureOpen().force(false)
 
     fun close() = synchronized(lock) {
         closed = true
