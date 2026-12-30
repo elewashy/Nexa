@@ -73,6 +73,31 @@ internal object DownloadHttp {
         if (returned != null && returned != validator) throw UnsafeResumeException("Resource validator changed")
     }
 
+    /**
+     * Returns `true` when a `Range` request received an HTTP `200 OK` full-body response for the
+     * exact same identity representation (same strong validator and matching length). This
+     * distinguishes servers/CDNs that ignore `Range` (even when advertising `Accept-Ranges: bytes`)
+     * from servers that returned `200 OK` because `If-Range` failed after the file changed.
+     */
+    fun isSameRepresentationFullResponse(
+        response: Response,
+        expectedTotal: Long,
+        validator: String?,
+    ): Boolean {
+        if (response.code != 200) return false
+        if (response.header("Content-Encoding")?.let { !it.equals("identity", true) } == true) return false
+        val expectedValidator = validator ?: return false
+        val returned = if (expectedValidator.startsWith('"')) {
+            response.header("ETag")
+        } else {
+            response.header("Last-Modified")
+        }
+        if (returned != expectedValidator) return false
+        val length = response.body.contentLength()
+        if (expectedTotal > 0L && length != expectedTotal) return false
+        return true
+    }
+
     val redirectCredentials = okhttp3.Interceptor { chain ->
         val request = chain.request()
         val original = request.tag(okhttp3.HttpUrl::class.java)

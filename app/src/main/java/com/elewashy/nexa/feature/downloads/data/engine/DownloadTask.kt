@@ -549,7 +549,13 @@ class DownloadTask(
                         segments.filter { it.startByte > first.startByte }.forEach(DownloadSegment::close)
                         segments = segments.takeWhile { it.startByte <= first.startByte } + tail
                     }
-                    worker(tail, output, run).download(initialResponse = response, sharedBuffer = primaryBuf)
+                    worker(
+                        tail,
+                        output,
+                        run,
+                        allowAsyncCommit = true,
+                        allowRangeRetry = false,
+                    ).download(initialResponse = response, sharedBuffer = primaryBuf)
                 }
             }
             finalize(output, run)
@@ -592,10 +598,13 @@ class DownloadTask(
             val workerCount = minOf(pending.size, maxWorkersPerDownload)
             val multiplexedProtocol = AtomicBoolean(false)
             val throttled = AtomicBoolean(false)
+            val rangeConfirmed = AtomicBoolean(false)
+            val fullRestartClaimed = AtomicBoolean(false)
             val targetWorkers = AtomicInteger(workerCount)
             val throttleUntilNanos = AtomicLong(0L)
             val nextSegId = AtomicInteger((synchronized(stateLock) { segments.maxOfOrNull { it.id } ?: 0 }) + 1)
             val queueLock = Any()
+            val workerJobs = arrayOfNulls<Job>(workerCount)
             var liveWorkers = 0
 
             val onThrottle: (Long?) -> Unit = { retryAfterMs ->
@@ -611,34 +620,52 @@ class DownloadTask(
 
             coroutineScope {
                 repeat(workerCount) { idx ->
+                    if (fullRestartClaimed.get()) return@repeat
                     val isPrimary = idx == 0
                     val acquired = resolvedGlobalPermits.tryAcquire()
                     if (!isPrimary && !acquired) return@repeat
                     synchronized(queueLock) { liveWorkers++ }
-                    launch {
-                        var accounted = true
+                    val workerAccounted = AtomicBoolean(true)
+                    val permitReleased = AtomicBoolean(false)
+                    fun releaseWorkerCountLocked() {
+                        if (workerAccounted.compareAndSet(true, false)) {
+                            liveWorkers--
+                        }
+                    }
+                    fun releaseAllResources() {
+                        if (workerAccounted.compareAndSet(true, false)) {
+                            synchronized(queueLock) { liveWorkers-- }
+                        }
+                        if (acquired && permitReleased.compareAndSet(false, true)) {
+                            resolvedGlobalPermits.release()
+                        }
+                    }
+                    val job = launch(start = CoroutineStart.LAZY) {
                         try {
                             resolvedBufferPool.useBuffer { sharedBuf ->
-                                while (true) {
+                                while (!fullRestartClaimed.get()) {
                                     awaitThrottleCooldown(throttleUntilNanos)
                                     val segment = synchronized(queueLock) {
+                                        if (fullRestartClaimed.get()) {
+                                            releaseWorkerCountLocked()
+                                            return@synchronized null
+                                        }
                                         if (!isPrimary &&
                                             liveWorkers > targetWorkers.get().coerceAtLeast(1) &&
                                             liveWorkers > 1
                                         ) {
-                                            liveWorkers--
-                                            accounted = false
+                                            releaseWorkerCountLocked()
                                             return@synchronized null
                                         }
                                         queue.poll()?.let { return@synchronized it }
                                         val canSteal = !throttled.get() &&
                                             !multiplexedProtocol.get() &&
+                                            !fullRestartClaimed.get() &&
                                             liveWorkers <= targetWorkers.get()
                                         if (canSteal) {
                                             tryStealStragglerTail(nextSegId)?.let { return@synchronized it }
                                         }
-                                        liveWorkers--
-                                        accounted = false
+                                        releaseWorkerCountLocked()
                                         null
                                     } ?: break
                                     try {
@@ -646,6 +673,7 @@ class DownloadTask(
                                             segment,
                                             output,
                                             run,
+                                            onRangeConfirmed = { rangeConfirmed.set(true) },
                                             onServerThrottle = onThrottle,
                                             onProtocolDetected = onProtocol,
                                             shouldYieldOnThrottle = {
@@ -656,24 +684,73 @@ class DownloadTask(
                                                         liveWorkers > 1
                                                     ) {
                                                         queue.offer(segment)
-                                                        liveWorkers--
-                                                        accounted = false
+                                                        releaseWorkerCountLocked()
                                                         true
                                                     } else {
                                                         false
                                                     }
                                                 }
                                             },
+                                            onFullResponseOnRange = fullRestart@{ response, directBuf ->
+                                                if (rangeConfirmed.get()) {
+                                                    return@fullRestart FullResponseOutcome.REJECT
+                                                }
+                                                if (!fullRestartClaimed.compareAndSet(false, true)) {
+                                                    return@fullRestart FullResponseOutcome.CLAIMED_BY_OTHER
+                                                }
+                                                synchronized(queueLock) { queue.clear() }
+                                                val siblings = synchronized(workerJobs) {
+                                                    workerJobs.indices.filter { it != idx }.mapNotNull { workerJobs[it] }
+                                                }
+                                                siblings.forEach { it.cancel() }
+                                                siblings.forEach { it.join() }
+
+                                                val fullSegment = DownloadSegment(0, 0L, item.totalBytes - 1L)
+                                                synchronized(stateLock) {
+                                                    segments.forEach(DownloadSegment::close)
+                                                    segments = listOf(fullSegment)
+                                                    item.downloadedBytes = 0L
+                                                    item.downloadSpeedBytesPerSecond = 0L
+                                                    item.etaSeconds = -1L
+                                                }
+                                                verifiedRestoredFile = true
+                                                speedTracker.reset(0L)
+                                                onProgress(this@DownloadTask)
+                                                worker(
+                                                    fullSegment,
+                                                    output,
+                                                    run,
+                                                    onProtocolDetected = onProtocol,
+                                                    allowAsyncCommit = true,
+                                                    allowRangeRetry = false,
+                                                ).download(initialResponse = response, sharedBuffer = directBuf)
+                                                FullResponseOutcome.HANDLED
+                                            },
                                         ).download(sharedBuffer = sharedBuf)
                                     } catch (_: ThrottleYieldException) {
+                                        return@useBuffer
+                                    } catch (_: FullRestartClaimedException) {
                                         return@useBuffer
                                     }
                                 }
                             }
                         } finally {
-                            if (accounted) synchronized(queueLock) { liveWorkers-- }
-                            if (acquired) resolvedGlobalPermits.release()
+                            releaseAllResources()
                         }
+                    }
+                    job.invokeOnCompletion { releaseAllResources() }
+                    val shouldStart = synchronized(workerJobs) {
+                        if (fullRestartClaimed.get()) {
+                            false
+                        } else {
+                            workerJobs[idx] = job
+                            true
+                        }
+                    }
+                    if (shouldStart) {
+                        job.start()
+                    } else {
+                        job.cancel()
                     }
                 }
             }
@@ -957,6 +1034,8 @@ class DownloadTask(
         shouldYieldOnThrottle: () -> Boolean = { false },
         onProtocolDetected: (Protocol) -> Unit = {},
         allowAsyncCommit: Boolean = false,
+        allowRangeRetry: Boolean = true,
+        onFullResponseOnRange: (suspend (okhttp3.Response, java.nio.ByteBuffer) -> FullResponseOutcome)? = null,
     ) = SegmentDownloader(
         client,
         item,
@@ -974,6 +1053,8 @@ class DownloadTask(
         shouldYieldOnThrottle = shouldYieldOnThrottle,
         onProtocolDetected = onProtocolDetected,
         allowAsyncCommit = allowAsyncCommit,
+        allowRangeRetry = allowRangeRetry,
+        onFullResponseOnRange = onFullResponseOnRange,
     )
 
     private fun progress(deltaBytes: Long, nowNanos: Long, run: Run) {

@@ -30,6 +30,8 @@ internal class SegmentDownloader(
     private val shouldYieldOnThrottle: () -> Boolean = { false },
     private val onProtocolDetected: (okhttp3.Protocol) -> Unit = {},
     private val allowAsyncCommit: Boolean = false,
+    private val allowRangeRetry: Boolean = true,
+    private val onFullResponseOnRange: (suspend (Response, ByteBuffer) -> FullResponseOutcome)? = null,
 ) {
     suspend fun download(
         initialResponse: Response? = null,
@@ -68,12 +70,26 @@ internal class SegmentDownloader(
                     val currentEnd = segment.endByte
                     if (currentEnd != Long.MAX_VALUE && offset > currentEnd) break
                     if (item.metadata.validator == null) throw UnsafeResumeException("Cannot resume without a resource validator")
+                    var restartedFullStream = false
                     withDownloadResponse(client, DownloadHttp.request(item, offset, currentEnd), calls) { response ->
+                        if (onFullResponseOnRange != null &&
+                            DownloadHttp.isSameRepresentationFullResponse(response, item.totalBytes, item.metadata.validator)
+                        ) {
+                            when (onFullResponseOnRange.invoke(response, directBuffer)) {
+                                FullResponseOutcome.HANDLED -> {
+                                    restartedFullStream = true
+                                    return@withDownloadResponse
+                                }
+                                FullResponseOutcome.CLAIMED_BY_OTHER -> throw FullRestartClaimedException()
+                                FullResponseOutcome.REJECT -> Unit
+                            }
+                        }
                         DownloadHttp.validate(response, offset, currentEnd, item.totalBytes, item.metadata.validator)
                         onProtocolDetected(response.protocol)
                         onRangeConfirmed()
                         stream(response, directBuffer, deadlineNanos)
                     }
+                    if (restartedFullStream) return
                 }
                 synchronized(stateLock) { segment.status = SegmentStatus.COMPLETED }
                 // Non-probe completed segments will never hash more bytes; cache their final
@@ -85,6 +101,8 @@ internal class SegmentDownloader(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ThrottleYieldException) {
+                throw e
+            } catch (e: FullRestartClaimedException) {
                 throw e
             } catch (e: UnsafeResumeException) {
                 throw e
@@ -104,7 +122,7 @@ internal class SegmentDownloader(
                 delay(retryDelayMillis(attempt, e.retryAfter))
             } catch (e: java.io.IOException) {
                 if (DownloadHttp.isStorageExhausted(e)) throw e
-                if (item.metadata.validator == null || item.totalBytes < 0) throw e
+                if (!allowRangeRetry || item.metadata.validator == null || item.totalBytes < 0) throw e
                 val offsetNow = segment.currentOffset
                 if (offsetNow - lastFailureOffset >= RETRY_PROGRESS_RESET_BYTES) attempt = 0
                 lastFailureOffset = offsetNow
@@ -342,6 +360,8 @@ internal class SegmentDownloader(
 
 internal class InsufficientStorageException(message: String) : java.io.IOException(message)
 internal class ThrottleYieldException : Exception("Yielding excess worker on server throttle")
+internal class FullRestartClaimedException : Exception("Another worker claimed full-stream restart")
+internal enum class FullResponseOutcome { HANDLED, CLAIMED_BY_OTHER, REJECT }
 
 /**
  * Bounded, zero-allocation ring-buffered committer that overlaps disk positional writes and

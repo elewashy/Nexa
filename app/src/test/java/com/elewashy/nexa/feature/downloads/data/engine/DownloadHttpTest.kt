@@ -106,4 +106,28 @@ class DownloadHttpTest {
         assertNull(DownloadHttp.parseRetryAfterMs("not-a-date"))
         assertNull(DownloadHttp.parseRetryAfterMs(""))
     }
+
+    @Test fun `isSameRepresentationFullResponse matches only identical identity 200 responses`() {
+        response(code = 200, etag = "\"v1\"", length = 100).use {
+            assertTrue(DownloadHttp.isSameRepresentationFullResponse(it, 100, "\"v1\""))
+            assertFalse(DownloadHttp.isSameRepresentationFullResponse(it, 101, "\"v1\""))
+            assertFalse(DownloadHttp.isSameRepresentationFullResponse(it, 100, "\"v2\""))
+            assertFalse(DownloadHttp.isSameRepresentationFullResponse(it, 100, null))
+        }
+        response(code = 200, etag = "\"v1\"", length = 100).newBuilder()
+            .header("Content-Encoding", "gzip").build().use {
+                assertFalse(DownloadHttp.isSameRepresentationFullResponse(it, 100, "\"v1\""))
+            }
+        response(code = 206, etag = "\"v1\"", length = 100).use {
+            assertFalse(DownloadHttp.isSameRepresentationFullResponse(it, 100, "\"v1\""))
+        }
+        val lm = "Tue, 01 Oct 2024 10:00:00 GMT"
+        response(code = 200, etag = "\"v1\"", length = 100).newBuilder()
+            .removeHeader("ETag")
+            .header("Last-Modified", lm)
+            .build().use {
+                assertTrue(DownloadHttp.isSameRepresentationFullResponse(it, 100, lm))
+                assertFalse(DownloadHttp.isSameRepresentationFullResponse(it, 100, "\"v1\""))
+            }
+    }
 }

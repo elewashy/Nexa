@@ -1085,6 +1085,93 @@ class DownloadTaskIntegrationTest {
         }
     }
 
+    @Test fun `pause and resume succeeds when server ignores Range with same ETag`() = runBlocking {
+        val (server, _) = server(ignoreRange = true, slow = true)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val output = File(temp.newFolder(), "file.apk")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/file", "file.apk", output.path)
+            val done = CompletableDeferred<DownloadStatus>()
+            val task = DownloadTask(item, OkHttpClient(), onStatusChange = { _, status ->
+                if (status == DownloadStatus.COMPLETED || status == DownloadStatus.FAILED) done.complete(status)
+            })
+            task.start(scope)
+            withTimeout(10_000) { while (item.downloadedBytes < 256 * 1024L) delay(20) }
+            task.pause()
+            assertEquals(DownloadStatus.PAUSED, item.status)
+            assertTrue("Partial progress must exist before resume", item.downloadedBytes > 0L)
+
+            task.resume(scope)
+            withTimeout(10_000) { while (item.status != DownloadStatus.DOWNLOADING) delay(10) }
+            assertEquals(DownloadStatus.COMPLETED, withTimeout(30_000) { done.await() })
+            assertNull(item.errorMessage)
+            assertArrayEquals(payload, output.readBytes())
+            assertFalse(File(output.path + ".part").exists())
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
+
+    @Test fun `restored multi-segment resume restarts cleanly when server ignores Range with same ETag`() = runBlocking {
+        val (server, _) = server(ignoreRange = true)
+        try {
+            val output = File(temp.newFolder(), "file.apk")
+            val half = payload.size / 2
+            java.io.RandomAccessFile(output.path + ".part", "rw").use {
+                it.setLength(payload.size.toLong())
+                it.write(payload, 0, 1000)
+                it.seek(half.toLong())
+                it.write(payload, half, 2000)
+            }
+            val states = listOf(
+                PersistedSegment(0, half - 1L, 1000, false, hash(payload.copyOf(1000))),
+                PersistedSegment(half.toLong(), payload.lastIndex.toLong(), 2000, false, hash(payload.copyOfRange(half, half + 2000))),
+            )
+            val item = DownloadItem(
+                1,
+                "http://127.0.0.1:${server.address.port}/file",
+                "file.apk",
+                output.path,
+                totalBytes = payload.size.toLong(),
+                downloadedBytes = 3000,
+                metadata = DownloadMetadata(etag = "\"v1\""),
+            )
+            val permits = java.util.concurrent.Semaphore(8)
+            val pool = DownloadBufferPool(
+                bufferSize = 64 * 1024,
+                maxPooledBuffers = 8,
+                maxWorkersPerDownload = 4,
+                maxGlobalWorkers = 8,
+            )
+            val done = CompletableDeferred<DownloadStatus>()
+            val task = DownloadTask(
+                item,
+                OkHttpClient(),
+                restoredSegments = states,
+                bufferPool = pool,
+                globalWorkerPermits = permits,
+                onStatusChange = { _, status ->
+                    if (status == DownloadStatus.COMPLETED || status == DownloadStatus.FAILED) done.complete(status)
+                },
+            )
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                task.resume(scope)
+                assertEquals(DownloadStatus.COMPLETED, withTimeout(15_000) { done.await() })
+                assertNull(item.errorMessage)
+                assertArrayEquals(payload, output.readBytes())
+                assertEquals("All global permits must be released", 8, permits.availablePermits())
+                assertFalse(File(output.path + ".part").exists())
+            } finally {
+                scope.cancel()
+                pool.clear()
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
     /** Raw HTTP/1.1 server that closes each connection after at most [maxChunkPerResponse] bytes. */
     private class CuttingServer(
         private val body: ByteArray,
