@@ -988,7 +988,7 @@ class DownloadTaskIntegrationTest {
             ).start(scope)
             assertEquals(DownloadStatus.COMPLETED, withTimeout(20_000) { done.await() })
             assertArrayEquals(data, output.readBytes())
-            assertTrue("Pooled buffers must be returned after completion", pool.cachedCount <= 2)
+            assertTrue("Pooled buffers must be returned after completion", pool.cachedCount <= 4)
             pool.clear()
         } finally {
             scope.cancel()
@@ -1029,6 +1029,56 @@ class DownloadTaskIntegrationTest {
             // Single-stream synchronous path acquires only 1 buffer, never 2.
             assertEquals("Low-RAM pool must not allocate a 2nd async buffer", 1, lowRamPool.cachedCount)
             lowRamPool.clear()
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
+
+    @Test fun `ring async committer cancels cleanly mid-stream without leaking buffers or native hashers`() = runBlocking {
+        val data = ByteArray(16 * 1024 * 1024) { ((it * 71) xor (it ushr 6)).toByte() }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        server.createContext("/cancel-ring") { exchange ->
+            exchange.responseHeaders.add("ETag", "\"ring-cancel\"")
+            exchange.responseHeaders.add("Accept-Ranges", "bytes")
+            exchange.sendResponseHeaders(200, data.size.toLong())
+            try {
+                exchange.responseBody.use { out ->
+                    var pos = 0
+                    while (pos < data.size) {
+                        val c = minOf(256 * 1024, data.size - pos)
+                        out.write(data, pos, c)
+                        out.flush()
+                        pos += c
+                    }
+                }
+            } catch (_: java.io.IOException) { }
+            exchange.close()
+        }
+        server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val output = File(temp.newFolder(), "ring-cancel.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/cancel-ring", output.name, output.path)
+            val pool = DownloadBufferPool.forDeviceProfile(isLowRamDevice = false, totalRamBytes = 8L * 1024 * 1024 * 1024)
+            lateinit var task: DownloadTask
+            task = DownloadTask(
+                item = item,
+                client = OkHttpClient(),
+                bufferPool = pool,
+                onProgress = { t ->
+                    if (t.item.downloadedBytes >= 2 * 1024 * 1024L) {
+                        task.cancel(scope)
+                    }
+                },
+            )
+            val job = task.start(scope)
+            withTimeout(15_000) { job.join() }
+            // Wait briefly for cancel cleanup job to finish deleting .part and closing hashers
+            task.cancel(scope).join()
+            assertTrue("All pooled buffers must be returned on cancel", pool.cachedCount in 1..4)
+            pool.clear()
         } finally {
             scope.cancel()
             server.stop(0)

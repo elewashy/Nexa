@@ -139,7 +139,7 @@ internal class SegmentDownloader(
             bufferPool.maxPooledBuffers >= ASYNC_COMMIT_MIN_POOL_BUFFERS
 
         var activeBuf = buffer
-        var spareBuf: ByteBuffer? = null
+        var extraBufs: Array<ByteBuffer>? = null
         var committer: AsyncBatchCommitter? = null
         var commitJob: Job? = null
         var readOffset = segment.currentOffset
@@ -154,14 +154,14 @@ internal class SegmentDownloader(
                 job?.join()
                 if (rethrowFailure && err != null) throw err
             }
-            // Ensure activeBuf points back to the caller-owned buffer before releasing spareBuf.
-            val extra = spareBuf
-            if (extra != null) {
-                spareBuf = null
-                if (activeBuf === extra) {
-                    activeBuf = buffer
+            // Restore activeBuf to the caller-owned buffer before releasing all extra pooled buffers.
+            activeBuf = buffer
+            val extras = extraBufs
+            if (extras != null) {
+                extraBufs = null
+                for (extra in extras) {
+                    bufferPool?.release(extra)
                 }
-                bufferPool?.release(extra)
             }
             readOffset = segment.currentOffset
         }
@@ -233,10 +233,8 @@ internal class SegmentDownloader(
                     val activeCommitter = committer
                     if (activeCommitter != null) {
                         val pos = readOffset
-                        activeCommitter.submitWhenIdle(activeBuf, pos, filled)
                         readOffset = pos + filled
-                        // Swap front and back buffers so the next socket read overlaps pwrite+BLAKE3.
-                        activeBuf = if (activeBuf === buffer) spareBuf!! else buffer
+                        activeBuf = activeCommitter.submitAndTakeFree(activeBuf, pos, filled)
                         val now = activeCommitter.lastCommitNanos
                         checkSlowFlush = false
                         lastFlushNanos = now
@@ -255,8 +253,8 @@ internal class SegmentDownloader(
                         lastFlushNanos = now
                         onProgress(filled.toLong(), now)
 
-                        // Lazily enable double-buffered async commit only when a single-stream link
-                        // proves fast (> ~64 MiB/s) with enough remaining bytes and no rate limit.
+                        // Lazily enable ringed async commit only when a single-stream link proves
+                        // fast (> ~64 MiB/s) with enough remaining bytes and no rate limit.
                         if (canUseAsync &&
                             !eof &&
                             readError == null &&
@@ -266,10 +264,10 @@ internal class SegmentDownloader(
                             segment.remainingBytes >= ASYNC_COMMIT_MIN_REMAINING_BYTES
                         ) {
                             val pool = bufferPool
-                            val back = pool.acquire()
-                            spareBuf = back
+                            val extras = Array(ASYNC_COMMIT_EXTRA_BUFFERS) { pool.acquire() }
+                            extraBufs = extras
                             readOffset = segment.currentOffset
-                            val asyncCommitter = AsyncBatchCommitter(writer, segment, onProgress)
+                            val asyncCommitter = AsyncBatchCommitter(writer, segment, onProgress, extras)
                             committer = asyncCommitter
                             commitJob = CoroutineScope(Dispatchers.IO).launch {
                                 asyncCommitter.runLoop()
@@ -328,6 +326,7 @@ internal class SegmentDownloader(
         const val SLOW_FLUSH_INTERVAL_NANOS = 150_000_000L
         private const val SLOW_LINK_CHECK_THRESHOLD_NANOS = 25_000_000L
         private const val ASYNC_COMMIT_MIN_POOL_BUFFERS = 8
+        private const val ASYNC_COMMIT_EXTRA_BUFFERS = 3
         private const val ASYNC_COMMIT_TRIGGER_NANOS = 2_000_000L
         private const val ASYNC_COMMIT_MIN_REMAINING_BYTES = 4L * 1024 * 1024
         const val DEFAULT_RETRY_BASE_DELAY_MILLIS = 500L
@@ -345,58 +344,102 @@ internal class InsufficientStorageException(message: String) : java.io.IOExcepti
 internal class ThrottleYieldException : Exception("Yielding excess worker on server throttle")
 
 /**
- * Single-slot, zero-allocation double-buffer committer that overlaps disk positional writes and
- * incremental native BLAKE3 hashing with the next socket read on fast single-stream downloads.
+ * Bounded, zero-allocation ring-buffered committer that overlaps disk positional writes and
+ * incremental native BLAKE3 hashing with socket reads on fast single-stream downloads.
  *
- * Strictly preserves in-order writes, in-order hashing, and checkpoint integrity: only one batch
- * is ever in flight, and [DownloadSegment.downloadedBytes] advances only after `writeAt` succeeds.
- * Uses conditional signaling so `Condition.signal()` (futex wake) is only invoked when the peer
- * thread is actually parked.
+ * Uses a 4-buffer FIFO ring (1 reader buffer + 3 pooled spare buffers) with watermarked reader
+ * wakeup (`READER_WAKE_THRESHOLD = 3`) so the committer drains continuously without ping-pong
+ * `futex` parking, while strictly preserving in-order writes, in-order hashing, and checkpoint
+ * integrity ([DownloadSegment.downloadedBytes] advances only after each `writeAt` succeeds).
  */
 private class AsyncBatchCommitter(
     private val writer: SegmentFileWriter,
     private val segment: DownloadSegment,
     private val onProgress: (Long, Long) -> Unit,
+    initialFreeBuffers: Array<ByteBuffer>,
 ) {
+    private val capacity = initialFreeBuffers.size + 1
+    private val readerWakeThreshold = initialFreeBuffers.size.coerceAtMost(3).coerceAtLeast(1)
+
     private val lock = ReentrantLock()
     private val hasWork = lock.newCondition()
     private val slotFree = lock.newCondition()
-    private var pendingBuffer: ByteBuffer? = null
-    private var pendingPosition: Long = 0L
-    private var pendingFilled: Int = 0
+
+    // FIFO ring of filled batches awaiting disk write + BLAKE3 commit.
+    private val readyBufs = arrayOfNulls<ByteBuffer>(capacity)
+    private val readyPositions = LongArray(capacity)
+    private val readyLengths = IntArray(capacity)
+    private var readyHead = 0
+    private var readyTail = 0
+    private var readyCount = 0
+
+    // FIFO ring of free buffers ready for the reader to fill.
+    private val freeBufs = arrayOfNulls<ByteBuffer>(capacity)
+    private var freeHead = 0
+    private var freeTail = 0
+    private var freeCount = 0
+
+    private var committerBusy = false
     private var closed = false
     private var committerWaiting = false
     private var readerWaiting = false
     @Volatile private var failure: Throwable? = null
     @Volatile var lastCommitNanos: Long = System.nanoTime()
 
+    init {
+        for (buf in initialFreeBuffers) {
+            freeBufs[freeTail] = buf
+            freeTail = (freeTail + 1) % capacity
+            freeCount++
+        }
+    }
+
     fun runLoop() {
-        var justCompleted = false
+        var completedBuf: ByteBuffer? = null
         while (true) {
             val buf: ByteBuffer
             val pos: Long
             val len: Int
             lock.lock()
             try {
-                if (justCompleted) {
-                    pendingBuffer = null
-                    if (readerWaiting) slotFree.signal()
-                    justCompleted = false
+                if (completedBuf != null) {
+                    freeBufs[freeTail] = completedBuf
+                    freeTail = (freeTail + 1) % capacity
+                    freeCount++
+                    completedBuf = null
+                    if (readerWaiting && (freeCount >= readerWakeThreshold || closed)) {
+                        slotFree.signal()
+                    }
                 }
-                while (pendingBuffer == null && !closed) {
+                while (readyCount == 0 && !closed) {
+                    committerBusy = false
+                    if (readerWaiting && freeCount > 0) {
+                        slotFree.signal()
+                    }
                     committerWaiting = true
                     try {
                         hasWork.await()
                     } catch (_: InterruptedException) {
-                        if (pendingBuffer == null && closed) return
+                        if (readyCount == 0 && closed) {
+                            if (readerWaiting) slotFree.signal()
+                            return
+                        }
                     } finally {
                         committerWaiting = false
                     }
                 }
-                val b = pendingBuffer ?: return
-                buf = b
-                pos = pendingPosition
-                len = pendingFilled
+                if (readyCount == 0) {
+                    committerBusy = false
+                    if (readerWaiting) slotFree.signal()
+                    return
+                }
+                buf = readyBufs[readyHead]!!
+                readyBufs[readyHead] = null
+                pos = readyPositions[readyHead]
+                len = readyLengths[readyHead]
+                readyHead = (readyHead + 1) % capacity
+                readyCount--
+                committerBusy = true
             } finally {
                 lock.unlock()
             }
@@ -412,22 +455,54 @@ private class AsyncBatchCommitter(
                 lock.lock()
                 try {
                     failure = t
-                    pendingBuffer = null
                     closed = true
+                    committerBusy = false
+                    // Discard remaining queued batches on error; segment progress already reflects
+                    // only successfully written bytes.
+                    while (readyCount > 0) {
+                        readyBufs[readyHead] = null
+                        readyHead = (readyHead + 1) % capacity
+                        readyCount--
+                    }
                     if (readerWaiting) slotFree.signal()
                 } finally {
                     lock.unlock()
                 }
                 return
             }
-            justCompleted = true
+            completedBuf = buf
         }
     }
 
-    fun submitWhenIdle(buffer: ByteBuffer, position: Long, filled: Int) {
+    /**
+     * Enqueues a filled [buffer] for FIFO commit and returns the next free buffer for reading.
+     * When all buffers are in flight, waits until [readerWakeThreshold] buffers have been drained
+     * to avoid per-batch futex ping-pong between reader and committer.
+     */
+    fun submitAndTakeFree(buffer: ByteBuffer, position: Long, filled: Int): ByteBuffer {
         lock.lock()
         try {
-            while (pendingBuffer != null) {
+            failure?.let { throw it }
+            readyBufs[readyTail] = buffer
+            readyPositions[readyTail] = position
+            readyLengths[readyTail] = filled
+            readyTail = (readyTail + 1) % capacity
+            readyCount++
+            if (committerWaiting) hasWork.signal()
+
+            if (freeCount == 0) {
+                while (freeCount < readerWakeThreshold && !closed && failure == null && (readyCount > 0 || committerBusy)) {
+                    readerWaiting = true
+                    try {
+                        slotFree.await()
+                    } finally {
+                        readerWaiting = false
+                    }
+                }
+            }
+            failure?.let { throw it }
+            while (freeCount == 0) {
+                failure?.let { throw it }
                 readerWaiting = true
                 try {
                     slotFree.await()
@@ -435,11 +510,11 @@ private class AsyncBatchCommitter(
                     readerWaiting = false
                 }
             }
-            failure?.let { throw it }
-            pendingBuffer = buffer
-            pendingPosition = position
-            pendingFilled = filled
-            if (committerWaiting) hasWork.signal()
+            val next = freeBufs[freeHead]!!
+            freeBufs[freeHead] = null
+            freeHead = (freeHead + 1) % capacity
+            freeCount--
+            return next
         } finally {
             lock.unlock()
         }
@@ -450,7 +525,7 @@ private class AsyncBatchCommitter(
         try {
             closed = true
             if (committerWaiting) hasWork.signal()
-            while (pendingBuffer != null) {
+            while (readyCount > 0 || committerBusy) {
                 readerWaiting = true
                 try {
                     slotFree.awaitUninterruptibly()
