@@ -76,4 +76,34 @@ class DownloadHttpTest {
     @Test fun `weak etag cannot authorize resume`() {
         assertNull(DownloadMetadata(etag = "W/\"v1\"").validator)
     }
+
+    @Test fun `isStorageExhausted classifies wrapped space errors and ignores unrelated IO errors`() {
+        assertTrue(DownloadHttp.isStorageExhausted(InsufficientStorageException("low space")))
+        assertTrue(DownloadHttp.isStorageExhausted(java.io.IOException("write failed: No space left on device")))
+        assertTrue(DownloadHttp.isStorageExhausted(RuntimeException(java.io.IOException("ENOSPC"))))
+        assertTrue(DownloadHttp.isStorageExhausted(java.io.IOException("EDQUOT: Disk quota exceeded")))
+        assertFalse(DownloadHttp.isStorageExhausted(java.io.IOException("Connection reset by peer")))
+        assertFalse(DownloadHttp.isStorageExhausted(null))
+    }
+
+    @Test fun `parseRetryAfterMs handles delta-seconds HTTP-date and bounds`() {
+        assertEquals(0L, DownloadHttp.parseRetryAfterMs("0"))
+        assertEquals(12_000L, DownloadHttp.parseRetryAfterMs(" 12 "))
+        assertEquals(300_000L, DownloadHttp.parseRetryAfterMs("9999"))
+        assertEquals(0L, DownloadHttp.parseRetryAfterMs("-5"))
+        val nowMs = java.time.OffsetDateTime.parse(
+            "Tue, 01 Oct 2024 10:00:00 GMT",
+            java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME,
+        ).toInstant().toEpochMilli()
+        assertEquals(
+            45_000L,
+            DownloadHttp.parseRetryAfterMs("Tue, 01 Oct 2024 10:00:45 GMT", nowEpochMs = nowMs),
+        )
+        assertEquals(
+            0L,
+            DownloadHttp.parseRetryAfterMs("Tue, 01 Oct 2024 09:59:00 GMT", nowEpochMs = nowMs),
+        )
+        assertNull(DownloadHttp.parseRetryAfterMs("not-a-date"))
+        assertNull(DownloadHttp.parseRetryAfterMs(""))
+    }
 }

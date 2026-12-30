@@ -31,6 +31,7 @@ object NexaNative {
     const val VERIFY_ERR_EOF = -1L
     const val VERIFY_ERR_MISMATCH = -2L
     const val VERIFY_ERR_IO = -3L
+    const val VERIFY_ERR_CANCELLED = -4L
 
     private const val LIB_NAME = "nexa_native"
     private const val HOST_DIR_PROPERTY = "nexa.native.lib.dir"
@@ -163,7 +164,14 @@ object NexaNative {
         lengths: LongArray,
         expectedHexes: Array<String>,
         keepHasherFlags: IntArray,
-    ): LongArray? = nativeVerifyBlake3Segments(path, starts, lengths, expectedHexes, keepHasherFlags)
+        cancelToken: Long = 0L,
+    ): LongArray? = if (cancelToken > 0L) {
+        nativeVerifyBlake3SegmentsCancellable(
+            path, starts, lengths, expectedHexes, keepHasherFlags, cancelToken,
+        )
+    } else {
+        nativeVerifyBlake3Segments(path, starts, lengths, expectedHexes, keepHasherFlags)
+    }
 
     /** Debug/test-only PSL helper; returns null when built without the `diagnostics` Rust feature. */
     fun registrableDomain(host: String): String? = try {
@@ -290,6 +298,14 @@ object NexaNative {
         lengths: LongArray,
         expectedHexes: Array<String>,
         keepHasherFlags: IntArray,
+    ): LongArray?
+    @JvmStatic private external fun nativeVerifyBlake3SegmentsCancellable(
+        path: String,
+        starts: LongArray,
+        lengths: LongArray,
+        expectedHexes: Array<String>,
+        keepHasherFlags: IntArray,
+        cancelToken: Long,
     ): LongArray?
     @JvmStatic private external fun nativeRegistrableDomain(host: String): String?
     @JvmStatic private external fun nativeDebugHandleCounts(): LongArray?

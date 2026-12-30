@@ -404,10 +404,88 @@ class DownloadTaskIntegrationTest {
         } finally { server.close() }
     }
 
+    @Test fun `mid-buffer disconnect commits received bytes and failure callback reports synced progress`() = runBlocking {
+        // Server cuts every response at 60 KiB (< 128 KiB buffer size), with no Range support after first attempt
+        val smallPayload = ByteArray(512 * 1024) { (it * 23).toByte() }
+        val server = CuttingServer(smallPayload, maxChunkPerResponse = 60 * 1024, rejectRanges = true)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val output = File(temp.newFolder(), "mid_drop.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.port}/file", "mid_drop.bin", output.path)
+            val failedBytesObserved = CompletableDeferred<Long>()
+            val task = DownloadTask(
+                item = item,
+                client = OkHttpClient(),
+                retryBaseDelayMillis = 1L,
+                onStatusChange = { t, status ->
+                    if (status == DownloadStatus.FAILED) failedBytesObserved.complete(t.item.downloadedBytes)
+                },
+            )
+            task.start(scope)
+            val reportedAtFailure = withTimeout(15_000) { failedBytesObserved.await() }
+            assertEquals(
+                "Mid-buffer 60 KiB must be committed before failing and visible inside FAILED callback",
+                60 * 1024L,
+                reportedAtFailure,
+            )
+            assertEquals(60 * 1024L, task.snapshotProgress().downloadedBytes)
+        } finally {
+            scope.cancel()
+            server.close()
+        }
+    }
+
+    @Test fun `early initial response cleanup stops tail transfer once range is confirmed`() = runBlocking {
+        val bigPayload = ByteArray(8 * 1024 * 1024) { (it * 11).toByte() }
+        val initialGetBytesSent = java.util.concurrent.atomic.AtomicLong(0L)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool { r -> Thread(r).apply { isDaemon = true } }
+        server.createContext("/file") { exchange ->
+            val range = exchange.requestHeaders.getFirst("Range")
+            exchange.responseHeaders.add("ETag", "\"v1\"")
+            exchange.responseHeaders.add("Accept-Ranges", "bytes")
+            val matched = range?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+            val start = matched?.groupValues?.get(1)?.toInt() ?: 0
+            val end = matched?.groupValues?.get(2)?.toInt() ?: bigPayload.lastIndex
+            val partial = matched != null
+            if (partial) exchange.responseHeaders.add("Content-Range", "bytes $start-$end/${bigPayload.size}")
+            exchange.sendResponseHeaders(if (partial) 206 else 200, (end - start + 1).toLong())
+            try {
+                exchange.responseBody.use { stream ->
+                    var pos = start
+                    while (pos <= end) {
+                        val n = minOf(16 * 1024, end - pos + 1)
+                        stream.write(bigPayload, pos, n)
+                        stream.flush()
+                        if (!partial) initialGetBytesSent.addAndGet(n.toLong())
+                        pos += n
+                        // Throttle enough to trigger parallel split and make range workers finish later than Worker 0
+                        Thread.sleep(if (partial) 4L else 2L)
+                    }
+                }
+            } catch (_: java.io.IOException) { }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val output = File(temp.newFolder(), "early_close.bin")
+            val item = DownloadItem(1, "http://127.0.0.1:${server.address.port}/file", "early_close.bin", output.path)
+            assertEquals(DownloadStatus.COMPLETED, runTask(item))
+            assertArrayEquals(bigPayload, output.readBytes())
+            // With 2 parallel ranges on 8 MiB, Worker 0 owns ~4 MiB; early close must stop initial GET
+            // well before sending the full 8 MiB.
+            assertTrue(
+                "Expected early close to stop initial GET well below 8 MiB (sent=${initialGetBytesSent.get()})",
+                initialGetBytesSent.get() < 6L * 1024L * 1024L,
+            )
+        } finally { server.stop(0) }
+    }
+
     /** Raw HTTP/1.1 server that closes each connection after at most [maxChunkPerResponse] bytes. */
     private class CuttingServer(
         private val body: ByteArray,
         private val maxChunkPerResponse: Int,
+        private val rejectRanges: Boolean = false,
     ) : java.io.Closeable {
         private val serverSocket = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
         private val executor = Executors.newCachedThreadPool { r -> Thread(r).apply { isDaemon = true } }
@@ -436,6 +514,13 @@ class DownloadTaskIntegrationTest {
                         if (line.startsWith("Range:", ignoreCase = true)) rangeHeader = line.substringAfter(':').trim()
                     }
                     val matched = rangeHeader?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+                    val out = s.getOutputStream()
+                    if (matched != null && rejectRanges) {
+                        val reject = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        out.write(reject.toByteArray(Charsets.ISO_8859_1))
+                        out.flush()
+                        return
+                    }
                     val start = matched?.groupValues?.get(1)?.toInt() ?: 0
                     val end = matched?.groupValues?.get(2)?.toInt() ?: body.lastIndex
                     val length = end - start + 1
@@ -447,7 +532,6 @@ class DownloadTaskIntegrationTest {
                         append("Content-Length: $length\r\n")
                         append("Connection: close\r\n\r\n")
                     }
-                    val out = s.getOutputStream()
                     out.write(headers.toByteArray(Charsets.ISO_8859_1))
                     val send = if (healthy) length else minOf(length, maxChunkPerResponse)
                     out.write(body, start, send)

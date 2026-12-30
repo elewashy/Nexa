@@ -216,6 +216,12 @@ class DownloadRepositoryImpl @Inject constructor(
      */
     private val lastNotificationUpdateById = mutableMapOf<Long, Long>()
 
+    /**
+     * Last batched-persistence mark per download so high-throughput progress ticks do not hammer
+     * SQLite WAL every 500 ms. Structural status transitions always persist immediately.
+     */
+    private val lastPersistMarkById = mutableMapOf<Long, Long>()
+
     /** UI emission throttle state — see [emit]. Main thread only. */
     private var lastUiEmitTime = 0L
     private var uiEmitPending = false
@@ -785,6 +791,7 @@ class DownloadRepositoryImpl @Inject constructor(
                 cancelAutoRetry(item.id)
                 restoredSegmentCache.remove(item.id)
                 lastNotificationUpdateById.remove(item.id)
+                lastPersistMarkById.remove(item.id)
                 emit(force = true) // Item removed — structural change, show it now
                 stopServiceIfIdle()
             }
@@ -823,6 +830,7 @@ class DownloadRepositoryImpl @Inject constructor(
                 // completed items do not retain DownloadTask/Job instances in memory.
                 restoredSegmentCache.remove(item.id)
                 lastNotificationUpdateById.remove(item.id)
+                lastPersistMarkById.remove(item.id)
                 engine.evictFinished(item.id)
                 updateStatus(item, DownloadStatus.COMPLETED)
                 scanMediaFile(item.filePath, item.mimeType)
@@ -843,6 +851,7 @@ class DownloadRepositoryImpl @Inject constructor(
                     reservedFileNames.remove(item.fileName)
                     restoredSegmentCache.remove(item.id)
                     lastNotificationUpdateById.remove(item.id)
+                    lastPersistMarkById.remove(item.id)
                     notifManager.cancelNotification(item.id)
                     notifManager.updateSummary()
                     store.postDelete(item.id)
@@ -1047,6 +1056,7 @@ class DownloadRepositoryImpl @Inject constructor(
             lastNotificationUpdateById[item.id] = SystemClock.elapsedRealtime()
         } else {
             lastNotificationUpdateById.remove(item.id)
+            lastPersistMarkById.remove(item.id)
         }
 
         if (newStatus == DownloadStatus.MISSING) {
@@ -1077,6 +1087,7 @@ class DownloadRepositoryImpl @Inject constructor(
                                         downloadItems.remove(id)
                                         engine.remove(id)
                                         lastNotificationUpdateById.remove(id)
+                                        lastPersistMarkById.remove(id)
                                     }
                                     notifManager.updateSummary()
                                     emit(force = true)
@@ -1117,9 +1128,14 @@ class DownloadRepositoryImpl @Inject constructor(
             notifManager.renderChild(item)
         }
 
-        // Hot path: only mark the id dirty — the store's batch loop persists
-        // coalesced progress, never one write per tick.
-        store.markProgress(item.id)
+        // Hot path: coalesce Room progress checkpoints to ~1.5 s intervals to avoid
+        // saturating flash storage with WAL fsyncs during high-speed downloads.
+        // Structural transitions (pause/complete/fail) still persist immediately.
+        val lastPersist = lastPersistMarkById[item.id] ?: 0L
+        if (now - lastPersist >= PROGRESS_PERSIST_INTERVAL_MS) {
+            lastPersistMarkById[item.id] = now
+            store.markProgress(item.id)
+        }
     }
 
     /**
@@ -1692,6 +1708,9 @@ class DownloadRepositoryImpl @Inject constructor(
 
         /** Minimum interval between notification updates (ms) to avoid Android rate limiting. */
         private const val NOTIFICATION_THROTTLE_MS = 500L
+
+        /** Minimum interval between batched Room progress checkpoints during active transfer. */
+        private const val PROGRESS_PERSIST_INTERVAL_MS = 1_500L
 
         /** Minimum interval between UI list emissions — terminal events bypass it. */
         private const val UI_EMIT_THROTTLE_MS = 500L

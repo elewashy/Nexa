@@ -278,4 +278,33 @@ class NativeSegmentVerifierTest {
             ),
         )
     }
+
+    @Test
+    fun `cancellable native verification aborts immediately without leaking handles or tokens`() {
+        assumeTrue("Host libnexa_native must be available", NexaNative.isAvailable)
+        val before = NexaNative.debugHandleCounts()
+        val data = ByteArray(256 * 1024) { (it * 19).toByte() }
+        val file = File(tempFolder.root, "cancel_verify.bin").apply { writeBytes(data) }
+
+        val token = NexaNative.createCancelToken()
+        assertTrue("Cancel token must be positive", token > 0L)
+        try {
+            NexaNative.cancelToken(token)
+            val result = NexaNative.verifyBlake3Segments(
+                path = file.absolutePath,
+                starts = longArrayOf(0L),
+                lengths = longArrayOf(data.size.toLong()),
+                expectedHexes = arrayOf("0".repeat(64)),
+                keepHasherFlags = intArrayOf(1),
+                cancelToken = token,
+            )!!
+            assertEquals(1, result.size)
+            assertEquals(NexaNative.VERIFY_ERR_CANCELLED, result[0])
+        } finally {
+            NexaNative.releaseCancelToken(token)
+        }
+        val after = NexaNative.debugHandleCounts()
+        assertEquals("Cancel token count must not leak", before[1], after[1])
+        assertEquals("Hasher count must not leak", before[2], after[2])
+    }
 }

@@ -8,8 +8,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.io.EOFException
 import java.nio.ByteBuffer
-import java.time.OffsetDateTime
-import java.time.format.DateTimeFormatter
 import java.util.concurrent.ThreadLocalRandom
 import kotlin.coroutines.coroutineContext
 
@@ -25,6 +23,7 @@ internal class SegmentDownloader(
     private val calls: MutableSet<Call>,
     private val bufferSize: Int = DEFAULT_BUFFER_BYTES,
     private val retryBaseDelayMillis: Long = DEFAULT_RETRY_BASE_DELAY_MILLIS,
+    private val onRangeConfirmed: () -> Unit = {},
 ) {
     suspend fun download(initialResponse: Response? = null, deadlineNanos: Long = Long.MAX_VALUE) {
         var first = initialResponse
@@ -50,6 +49,7 @@ internal class SegmentDownloader(
                     if (item.metadata.validator == null) throw UnsafeResumeException("Cannot resume without a resource validator")
                     withDownloadResponse(client, DownloadHttp.request(item, offset, segment.endByte), calls) { response ->
                         DownloadHttp.validate(response, offset, segment.endByte, item.totalBytes, item.metadata.validator)
+                        onRangeConfirmed()
                         stream(response, directBuffer, deadlineNanos)
                     }
                 }
@@ -67,7 +67,7 @@ internal class SegmentDownloader(
                 if (attempt >= MAX_ATTEMPTS - 1) throw e
                 delay(retryDelayMillis(attempt, e.retryAfter))
             } catch (e: java.io.IOException) {
-                if (e is InsufficientStorageException || DownloadTask.isOutOfSpace(e)) throw e
+                if (DownloadHttp.isStorageExhausted(e)) throw e
                 if (item.metadata.validator == null || item.totalBytes < 0) throw e
                 val offsetNow = segment.currentOffset
                 if (offsetNow - lastFailureOffset >= RETRY_PROGRESS_RESET_BYTES) attempt = 0
@@ -171,16 +171,7 @@ internal class SegmentDownloader(
         const val MAX_RETRY_AFTER_SECONDS = 300L
 
         /** Accepts delta-seconds or an RFC 9110 HTTP-date; returns null if unparseable. */
-        internal fun parseRetryAfterMillis(value: String?): Long? {
-            val text = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            text.toLongOrNull()?.let { seconds ->
-                return seconds.coerceIn(0L, MAX_RETRY_AFTER_SECONDS) * 1000L
-            }
-            return runCatching {
-                val target = OffsetDateTime.parse(text, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
-                (target - System.currentTimeMillis()).coerceIn(0L, MAX_RETRY_AFTER_SECONDS * 1000L)
-            }.getOrNull()
-        }
+        internal fun parseRetryAfterMillis(value: String?): Long? = DownloadHttp.parseRetryAfterMs(value)
     }
 }
 

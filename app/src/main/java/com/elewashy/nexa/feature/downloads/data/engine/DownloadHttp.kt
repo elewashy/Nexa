@@ -1,10 +1,13 @@
 package com.elewashy.nexa.feature.downloads.data.engine
 
 import com.elewashy.nexa.feature.downloads.domain.model.DownloadItem
-import okhttp3.Request
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import java.time.OffsetDateTime
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 internal data class ContentRange(val start: Long, val end: Long, val total: Long) {
     companion object {
@@ -20,6 +23,11 @@ internal data class ContentRange(val start: Long, val end: Long, val total: Long
 }
 
 internal object DownloadHttp {
+    private const val MAX_RETRY_AFTER_MS = 300_000L
+    private const val POSIX_EFBIG = 27
+    private const val POSIX_ENOSPC = 28
+    private const val POSIX_EDQUOT = 122
+
     fun request(item: DownloadItem, start: Long? = null, end: Long? = null): Request {
         val builder = Request.Builder().url(item.metadata.resolvedUrl ?: item.url)
             .tag(okhttp3.HttpUrl::class.java, item.url.toHttpUrl())
@@ -78,10 +86,26 @@ internal object DownloadHttp {
         val modified = response.header("Last-Modified") ?: return null
         val date = response.header("Date") ?: return null
         return runCatching {
-            val format = java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME
-            val age = java.time.ZonedDateTime.parse(date, format).toEpochSecond() -
-                java.time.ZonedDateTime.parse(modified, format).toEpochSecond()
+            val age = ZonedDateTime.parse(date, DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond() -
+                ZonedDateTime.parse(modified, DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond()
             modified.takeIf { age >= 60 }
+        }.getOrNull()
+    }
+
+    /**
+     * Parses RFC 9110 §10.2.3 `Retry-After` in either delta-seconds or HTTP-date form,
+     * clamped to `[0, 300_000]` ms. Returns `null` if absent or unparseable.
+     */
+    fun parseRetryAfterMs(header: String?, nowEpochMs: Long = System.currentTimeMillis()): Long? {
+        val trimmed = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        trimmed.toLongOrNull()?.let { seconds ->
+            return (seconds.coerceAtLeast(0L) * 1000L).coerceAtMost(MAX_RETRY_AFTER_MS)
+        }
+        return runCatching {
+            val targetMs = OffsetDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME)
+                .toInstant()
+                .toEpochMilli()
+            (targetMs - nowEpochMs).coerceIn(0L, MAX_RETRY_AFTER_MS)
         }.getOrNull()
     }
 
@@ -94,9 +118,48 @@ internal object DownloadHttp {
             throw UnsafeResumeException("Server ignored identity encoding")
         }
     }
+
+    /** Detects storage exhaustion (`ENOSPC`, `EDQUOT`, `EFBIG`) across Android `ErrnoException` and JVM chains. */
+    fun isStorageExhausted(error: Throwable?): Boolean {
+        var current = error
+        var depth = 0
+        while (current != null && depth < 16) {
+            if (current is InsufficientStorageException) return true
+            if (isStorageErrno(current)) return true
+            val message = current.message.orEmpty()
+            if (message.contains("No space left on device", ignoreCase = true) ||
+                message.contains("ENOSPC", ignoreCase = true) ||
+                message.contains("EDQUOT", ignoreCase = true) ||
+                message.contains("Disk quota exceeded", ignoreCase = true) ||
+                message.contains("Quota exceeded", ignoreCase = true)
+            ) return true
+            current = current.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun isStorageErrno(error: Throwable): Boolean = try {
+        if (error is android.system.ErrnoException) {
+            val errno = error.errno
+            errno != 0 && (
+                errno == android.system.OsConstants.ENOSPC ||
+                    errno == android.system.OsConstants.EDQUOT ||
+                    errno == android.system.OsConstants.EFBIG ||
+                    errno == POSIX_ENOSPC ||
+                    errno == POSIX_EDQUOT ||
+                    errno == POSIX_EFBIG
+                )
+        } else {
+            false
+        }
+    } catch (_: Throwable) {
+        false
+    }
 }
 
 internal class UnsafeResumeException(message: String) : IOException(message)
 internal class HttpDownloadException(val code: Int, val retryAfter: String?) : IOException("HTTP $code") {
     val retryable get() = code == 408 || code == 429 || code in 500..599
+    val isServerThrottle get() = code == 429 || code == 503
 }

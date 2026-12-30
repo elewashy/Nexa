@@ -38,21 +38,7 @@ class DownloadTask(
         const val PART_SUFFIX = ".part"
         private const val SAMPLE_BUDGET_NANOS = 200_000_000L
 
-        internal fun isOutOfSpace(error: Throwable): Boolean {
-            var current: Throwable? = error
-            while (current != null) {
-                if (current is InsufficientStorageException) return true
-                val message = current.message.orEmpty()
-                if (message.contains("No space left on device", ignoreCase = true) ||
-                    message.contains("ENOSPC", ignoreCase = true) ||
-                    message.contains("EDQUOT", ignoreCase = true) ||
-                    message.contains("Disk quota exceeded", ignoreCase = true) ||
-                    message.contains("Quota exceeded", ignoreCase = true)
-                ) return true
-                current = current.cause
-            }
-            return false
-        }
+        internal fun isOutOfSpace(error: Throwable): Boolean = DownloadHttp.isStorageExhausted(error)
         private const val FAST_SINGLE_STREAM_BYTES_PER_SECOND = 32L * 1024 * 1024
 
         internal fun rebuildSegmentsFromState(restoredSegments: List<PersistedSegment>, totalBytes: Long): List<DownloadSegment>? {
@@ -149,6 +135,12 @@ class DownloadTask(
             } catch (e: Exception) {
                 coroutineContext.ensureActive()
                 if (!run.cancelled) {
+                    synchronized(stateLock) {
+                        if (segments.isNotEmpty()) {
+                            item.downloadedBytes = segments.sumOf { it.effectiveDownloadedBytes }
+                        }
+                        item.downloadSpeedBytesPerSecond = 0
+                    }
                     item.errorMessage = if (isOutOfSpace(e)) ERROR_INSUFFICIENT_STORAGE else when (e) {
                         is UnsafeResumeException -> ERROR_UNSAFE_RESUME
                         is HttpDownloadException -> item.errorMessage ?: if (!e.retryable) ERROR_RESUME_URL_DEAD else e.message
@@ -299,21 +291,73 @@ class DownloadTask(
                 }
                 synchronized(stateLock) {
                     placeholder.close()
-                    segments = listOf(sample) + remainder
+                    if (sampledBytes > 0L) {
+                        segments = listOf(sample) + remainder
+                    } else {
+                        sample.close()
+                        segments = remainder
+                    }
                 }
             }
             val activeSegments = segments.filter { it.hasRemainingBytes }
             val rangeRefused = java.util.concurrent.atomic.AtomicBoolean(false)
+            val rangeConfirmed = java.util.concurrent.atomic.AtomicBoolean(false)
+            val initialWorkerDone = java.util.concurrent.atomic.AtomicBoolean(false)
+            val initialResponseClosed = java.util.concurrent.atomic.AtomicBoolean(false)
+            val rangeJobs = mutableListOf<Job>()
+            fun maybeCloseInitialResponse() {
+                if (activeSegments.size > 1 &&
+                    initialWorkerDone.get() &&
+                    rangeConfirmed.get() &&
+                    !rangeRefused.get() &&
+                    initialResponseClosed.compareAndSet(false, true)
+                ) {
+                    try {
+                        response.close()
+                    } catch (_: Exception) {
+                        // Best-effort early cleanup of the unread initial response tail.
+                    }
+                }
+            }
+            fun triggerRangeRefusal() {
+                if (rangeRefused.compareAndSet(false, true)) {
+                    val toCancel = synchronized(rangeJobs) { rangeJobs.toList() }
+                    toCancel.forEach { it.cancel() }
+                }
+            }
             coroutineScope {
                 activeSegments.forEachIndexed { index, segment ->
-                    launch {
-                        try { worker(segment, output, run).download(if (index == 0) response else null) }
-                        catch (e: UnsafeResumeException) {
-                            if (index == 0) throw e
-                            rangeRefused.set(true)
+                    val job = launch {
+                        try {
+                            worker(
+                                segment,
+                                output,
+                                run,
+                                onRangeConfirmed = if (index == 0) {
+                                    {}
+                                } else {
+                                    {
+                                        if (rangeConfirmed.compareAndSet(false, true)) {
+                                            maybeCloseInitialResponse()
+                                        }
+                                    }
+                                },
+                            ).download(if (index == 0) response else null)
+                            if (index == 0) {
+                                initialWorkerDone.set(true)
+                                maybeCloseInitialResponse()
+                            }
+                        } catch (e: UnsafeResumeException) {
+                            if (index == 0 || rangeConfirmed.get()) throw e
+                            triggerRangeRefusal()
                         } catch (e: HttpDownloadException) {
-                            if (index == 0 || e.retryable) throw e
-                            rangeRefused.set(true)
+                            if (index == 0 || e.retryable || rangeConfirmed.get()) throw e
+                            triggerRangeRefusal()
+                        }
+                    }
+                    if (index > 0) {
+                        synchronized(rangeJobs) {
+                            if (rangeRefused.get()) job.cancel() else rangeJobs.add(job)
                         }
                     }
                 }
@@ -351,6 +395,13 @@ class DownloadTask(
         if (segments.any { it.hasRemainingBytes } && (item.metadata.validator == null || item.totalBytes <= 0)) {
             throw UnsafeResumeException("Resource has no safe resume validator/length; partial data preserved")
         }
+        val remainingNeeded = (item.totalBytes - partFile.length()).coerceAtLeast(0L)
+        if (remainingNeeded > 0L) {
+            val usable = nearestExistingDirectory(partFile)?.usableSpace ?: 0L
+            if (usable in 1 until remainingNeeded) {
+                throw InsufficientStorageException("Insufficient free space: $usable < $remainingNeeded")
+            }
+        }
         ensureSegmentHashers()
         val output = SegmentFileWriter(partFile.path, item.totalBytes)
         writer = output
@@ -360,6 +411,13 @@ class DownloadTask(
         }
         finalize(output, run)
     }
+
+    private data class Blake3VerifyTarget(
+        val segment: DownloadSegment,
+        val length: Long,
+        val expectedChecksum: String,
+        val keepHasher: Boolean,
+    )
 
     /**
      * Failed runs release native hashers to bound memory. Before continuing in-process,
@@ -371,24 +429,47 @@ class DownloadTask(
             segments.filter { it.downloadedBytes > 0 && it.hasRemainingBytes && !it.hasActiveHasher() }
         }
         if (missing.isEmpty()) return
-        java.nio.channels.FileChannel.open(partFile.toPath(), java.nio.file.StandardOpenOption.READ).use { channel ->
-            coroutineScope {
-                missing.forEach { segment ->
-                    launch(Dispatchers.IO) { rebuildSegmentHasher(channel, segment) }
+        val blake3Targets = ArrayList<Blake3VerifyTarget>()
+        val sha256Missing = ArrayList<Pair<DownloadSegment, String>>()
+        for (segment in missing) {
+            val expected = segment.checksum()
+                ?: throw UnsafeResumeException("Saved partial bytes have no integrity checkpoint")
+            if (SegmentHasher.isBlake3Checksum(expected)) {
+                blake3Targets.add(
+                    Blake3VerifyTarget(
+                        segment = segment,
+                        length = segment.downloadedBytes,
+                        expectedChecksum = expected,
+                        keepHasher = true,
+                    ),
+                )
+            } else {
+                sha256Missing.add(segment to expected)
+            }
+        }
+        if (blake3Targets.isNotEmpty()) {
+            if (!NexaNative.isAvailable) {
+                throw UnsafeResumeException("Native BLAKE3 verifier unavailable for saved checkpoint")
+            }
+            verifyBlake3SegmentsNative(blake3Targets)
+        }
+        if (sha256Missing.isNotEmpty()) {
+            java.nio.channels.FileChannel.open(partFile.toPath(), java.nio.file.StandardOpenOption.READ).use { channel ->
+                coroutineScope {
+                    sha256Missing.forEach { (segment, expected) ->
+                        launch(Dispatchers.IO) { rebuildSha256SegmentHasher(channel, segment, expected) }
+                    }
                 }
             }
         }
     }
 
-    private suspend fun rebuildSegmentHasher(channel: java.nio.channels.FileChannel, segment: DownloadSegment) {
-        val expected = segment.checksum()
-            ?: throw UnsafeResumeException("Saved partial bytes have no integrity checkpoint")
-        val hasher = if (SegmentHasher.isBlake3Checksum(expected)) {
-            if (!NexaNative.isAvailable) throw UnsafeResumeException("Native BLAKE3 verifier unavailable for saved checkpoint")
-            NativeBlake3SegmentHasher.createOrNull() ?: throw IOException("Unable to allocate native BLAKE3 hasher")
-        } else {
-            Sha256SegmentHasher()
-        }
+    private suspend fun rebuildSha256SegmentHasher(
+        channel: java.nio.channels.FileChannel,
+        segment: DownloadSegment,
+        expected: String,
+    ) {
+        val hasher = Sha256SegmentHasher()
         try {
             val buffer = java.nio.ByteBuffer.allocateDirect(64 * 1024)
             var position = segment.startByte
@@ -422,23 +503,31 @@ class DownloadTask(
             return
         }
         val segmentMap = synchronized(stateLock) { segments.associateBy { it.startByte } }
-        val blake3States = ArrayList<PersistedSegment>()
+        val blake3Targets = ArrayList<Blake3VerifyTarget>()
         val sha256States = ArrayList<PersistedSegment>()
         for (state in toVerify) {
             val expected = state.sha256
                 ?: throw UnsafeResumeException("Saved partial bytes have no integrity checkpoint")
             if (SegmentHasher.isBlake3Checksum(expected)) {
-                blake3States.add(state)
+                val seg = segmentMap.getValue(state.startByte)
+                blake3Targets.add(
+                    Blake3VerifyTarget(
+                        segment = seg,
+                        length = state.downloadedBytes,
+                        expectedChecksum = expected,
+                        keepHasher = seg.hasRemainingBytes,
+                    ),
+                )
             } else {
                 sha256States.add(state)
             }
         }
 
-        if (blake3States.isNotEmpty()) {
+        if (blake3Targets.isNotEmpty()) {
             if (!NexaNative.isAvailable) {
                 throw UnsafeResumeException("Native BLAKE3 verifier unavailable for saved checkpoint")
             }
-            verifyBlake3SegmentsNative(blake3States, segmentMap)
+            verifyBlake3SegmentsNative(blake3Targets)
         }
         if (sha256States.isNotEmpty()) {
             verifySha256SegmentsKotlin(sha256States, segmentMap)
@@ -446,25 +535,39 @@ class DownloadTask(
         verifiedRestoredFile = true
     }
 
-    private suspend fun verifyBlake3SegmentsNative(
-        states: List<PersistedSegment>,
-        segmentMap: Map<Long, DownloadSegment>,
-    ) {
+    private suspend fun verifyBlake3SegmentsNative(targets: List<Blake3VerifyTarget>) {
         coroutineContext.ensureActive()
-        val n = states.size
-        val starts = LongArray(n) { states[it].startByte }
-        val lengths = LongArray(n) { states[it].downloadedBytes }
-        val expectedHexes = Array(n) { SegmentHasher.stripBlake3Prefix(states[it].sha256!!) }
-        val keepFlags = IntArray(n) {
-            val seg = segmentMap.getValue(states[it].startByte)
-            if (seg.hasRemainingBytes) 1 else 0
+        val n = targets.size
+        val starts = LongArray(n) { targets[it].segment.startByte }
+        val lengths = LongArray(n) { targets[it].length }
+        val expectedHexes = Array(n) { SegmentHasher.stripBlake3Prefix(targets[it].expectedChecksum) }
+        val keepFlags = IntArray(n) { if (targets[it].keepHasher) 1 else 0 }
+
+        val cancelToken = NexaNative.createCancelToken()
+        val cancelHook = if (cancelToken > 0L) {
+            coroutineContext.job.invokeOnCompletion { NexaNative.cancelToken(cancelToken) }
+        } else {
+            null
         }
-        val handles = withContext(Dispatchers.IO) {
-            NexaNative.verifyBlake3Segments(partFile.absolutePath, starts, lengths, expectedHexes, keepFlags)
+        val handles = try {
+            withContext(Dispatchers.IO) {
+                NexaNative.verifyBlake3Segments(
+                    partFile.absolutePath,
+                    starts,
+                    lengths,
+                    expectedHexes,
+                    keepFlags,
+                    cancelToken = cancelToken,
+                )
+            }
+        } finally {
+            cancelHook?.dispose()
+            if (cancelToken > 0L) NexaNative.releaseCancelToken(cancelToken)
         } ?: throw IOException("Native segment verification failed")
 
         if (handles.size == 1 && handles[0] < 0L) {
             when (handles[0]) {
+                NexaNative.VERIFY_ERR_CANCELLED -> throw CancellationException("Resume verification cancelled")
                 NexaNative.VERIFY_ERR_EOF -> throw java.io.EOFException("Saved partial file truncated")
                 NexaNative.VERIFY_ERR_MISMATCH ->
                     throw UnsafeResumeException("Saved partial bytes failed integrity validation")
@@ -478,8 +581,7 @@ class DownloadTask(
         for (i in 0 until n) {
             val h = handles[i]
             if (h > 0L) {
-                segmentMap.getValue(states[i].startByte)
-                    .setRestoredHasher(NativeBlake3SegmentHasher.fromHandle(h))
+                targets[i].segment.setRestoredHasher(NativeBlake3SegmentHasher.fromHandle(h))
             }
         }
     }
@@ -523,9 +625,24 @@ class DownloadTask(
         }
     }
 
-    private fun worker(segment: DownloadSegment, output: SegmentFileWriter, run: Run) =
-        SegmentDownloader(client, item, segment, output, bandwidthLimiter, stateLock, { progress(run) }, calls,
-            bufferSize = bufferSizeBytes, retryBaseDelayMillis = retryBaseDelayMillis)
+    private fun worker(
+        segment: DownloadSegment,
+        output: SegmentFileWriter,
+        run: Run,
+        onRangeConfirmed: () -> Unit = {},
+    ) = SegmentDownloader(
+        client,
+        item,
+        segment,
+        output,
+        bandwidthLimiter,
+        stateLock,
+        { progress(run) },
+        calls,
+        bufferSize = bufferSizeBytes,
+        retryBaseDelayMillis = retryBaseDelayMillis,
+        onRangeConfirmed = onRangeConfirmed,
+    )
 
     private fun progress(run: Run) {
         if (run.cancelled) return
@@ -581,7 +698,10 @@ class DownloadTask(
         synchronized(stateLock) {
             if (run.cancelled) return
             try { Files.move(partFile.toPath(), File(item.filePath).toPath()) }
-            catch (e: IOException) { item.errorMessage = ERROR_FINALIZE_FAILED; throw e }
+            catch (e: IOException) {
+                item.errorMessage = if (isOutOfSpace(e)) ERROR_INSUFFICIENT_STORAGE else ERROR_FINALIZE_FAILED
+                throw e
+            }
             item.totalBytes = bytes
             item.downloadedBytes = bytes
             item.downloadSpeedBytesPerSecond = 0
